@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRightLeft, FileCode2, KeyRound, Plus, Server, Trash2 } from "lucide-react";
+import { ArrowRightLeft, FileCode2, KeyRound, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { apiRequest } from "../api";
 import type { NodeHistoryPoint, NodeView } from "../types";
 import { MetricCell } from "../components/MetricCell";
@@ -14,17 +14,29 @@ interface Props {
 
 const SERIES_COLORS = ["var(--ll-blue)", "var(--ll-green)", "var(--ll-amber)", "var(--ll-red)", "#8b5cf6"];
 
+type ImportFormat = "yamabiko" | "wireguard" | "mihomo" | "sing-box";
+
+const IMPORT_PLACEHOLDERS: Record<ImportFormat, string> = {
+  yamabiko: 'exits = ["chi=203.0.113.11:15300"]',
+  wireguard: "# chi-wg\n[Peer]\nEndpoint = 203.0.113.11:51820\nAllowedIPs = 0.0.0.0/0",
+  mihomo: "proxies:\n  - name: chi-m\n    type: vless\n    server: 203.0.113.11\n    port: 443",
+  "sing-box": '{"outbounds":[{"type":"shadowsocks","tag":"chi-sb","server":"203.0.113.11","server_port":8388}]}',
+};
+
 export function NodesPage({ isAdmin, t }: Props) {
   const [nodes, setNodes] = useState<NodeView[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [range, setRange] = useState<"24h" | "7d" | "30d">("24h");
   const [historyMap, setHistoryMap] = useState<Record<string, NodeHistoryPoint[]>>({});
-  const [addOpen, setAddOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importFormat, setImportFormat] = useState<ImportFormat>("yamabiko");
   const [pairOpen, setPairOpen] = useState(false);
   const [pairTok, setPairTok] = useState<{ token: string; expires_at: string; note: string } | null>(null);
   const [switchTarget, setSwitchTarget] = useState<NodeView | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<NodeView | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
 
   const [nName, setNName] = useState("");
@@ -34,6 +46,10 @@ export function NodesPage({ isAdmin, t }: Props) {
   const [nProto, setNProto] = useState("yamabiko-tsubasa");
   const [nV6Primary, setNV6Primary] = useState(false);
   const [nSharedV4, setNSharedV4] = useState(false);
+  const [nPinned, setNPinned] = useState(false);
+  const [nAgentEP, setNAgentEP] = useState("");
+  const [nAgentTok, setNAgentTok] = useState("");
+  const [nNotes, setNNotes] = useState("");
   const [tomlText, setTomlText] = useState("");
 
   const load = async () => {
@@ -88,34 +104,63 @@ export function NodesPage({ isAdmin, t }: Props) {
     })
     .filter((s): s is QualitySeries => s !== null);
 
-  const createNode = async () => {
+  const openAddModal = () => {
+    setEditingNodeId(null);
+    setNName(""); setNRegion(""); setNHost(""); setNPort(15300);
+    setNProto("yamabiko-tsubasa"); setNV6Primary(false); setNSharedV4(false);
+    setNPinned(false); setNAgentEP(""); setNAgentTok(""); setNNotes("");
+    setModalOpen(true);
+  };
+
+  const openEditModal = (nv: NodeView) => {
+    const r = nv.node;
+    setEditingNodeId(r.id);
+    setNName(r.name); setNRegion(r.region || ""); setNHost(r.host); setNPort(r.port || 15300);
+    setNProto(r.protocol || "yamabiko-tsubasa");
+    setNV6Primary(Boolean(r.ipv6_primary)); setNSharedV4(Boolean(r.shared_ipv4));
+    setNPinned(Boolean(r.pinned)); setNAgentEP(r.agent_endpoint || ""); setNAgentTok("");
+    setNNotes(r.notes || "");
+    setModalOpen(true);
+  };
+
+  const saveNode = async () => {
     if (!isAdmin) return;
     try {
-      await apiRequest("/api/v1/nodes", {
-        method: "POST",
-        body: JSON.stringify({
-          name: nName, region: nRegion, host: nHost, port: nPort, protocol: nProto,
-          ipv6_primary: nV6Primary, shared_ipv4: nSharedV4,
-        }),
-      });
-      setAddOpen(false);
-      setNName(""); setNRegion(""); setNHost("");
-      setMsg({ kind: "ok", text: "Node added dynamically." });
+      const body: Record<string, unknown> = {
+        name: nName, region: nRegion, host: nHost, port: nPort, protocol: nProto,
+        ipv6_primary: nV6Primary, shared_ipv4: nSharedV4, pinned: nPinned,
+        agent_endpoint: nAgentEP, notes: nNotes,
+      };
+      if (nAgentTok) body.agent_token = nAgentTok;
+      if (editingNodeId) {
+        await apiRequest(`/api/v1/nodes/${encodeURIComponent(editingNodeId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        });
+        setMsg({ kind: "ok", text: `Updated node ${nName}.` });
+      } else {
+        await apiRequest("/api/v1/nodes", {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        setMsg({ kind: "ok", text: "Node added dynamically." });
+      }
+      setModalOpen(false);
       await load();
     } catch (ex) {
-      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Create failed" });
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Save failed" });
     }
   };
 
-  const importToml = async () => {
+  const importConfig = async () => {
     try {
-      const res = await apiRequest<{ imported_count: number }>("/api/v1/nodes/import-yamabiko", {
+      const res = await apiRequest<{ imported_count: number; format: string }>("/api/v1/nodes/import-yamabiko", {
         method: "POST",
-        body: JSON.stringify({ toml_content: tomlText }),
+        body: JSON.stringify({ format: importFormat, content: tomlText, toml_content: tomlText }),
       });
       setImportOpen(false);
       setTomlText("");
-      setMsg({ kind: "ok", text: `Imported ${res.imported_count} node(s) (passwords discarded securely).` });
+      setMsg({ kind: "ok", text: `Imported ${res.imported_count} node(s) from ${res.format || importFormat} (credentials stripped).` });
       await load();
     } catch (ex) {
       setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Import failed" });
@@ -150,12 +195,20 @@ export function NodesPage({ isAdmin, t }: Props) {
     }
   };
 
-  const removeNode = async (id: string) => {
-    if (!isAdmin) return;
-    await apiRequest(`/api/v1/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
-    setSelectedId("");
-    setCompareIds((prev) => prev.filter((x) => x !== id));
-    await load();
+  const confirmDelete = async () => {
+    if (!isAdmin || !deleteTarget) return;
+    const id = deleteTarget.node.id;
+    const name = deleteTarget.node.name;
+    setDeleteTarget(null);
+    try {
+      await apiRequest(`/api/v1/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (selectedId === id) setSelectedId("");
+      setCompareIds((prev) => prev.filter((x) => x !== id));
+      setMsg({ kind: "ok", text: `Removed node ${name}.` });
+      await load();
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Delete failed" });
+    }
   };
 
   return (
@@ -169,7 +222,7 @@ export function NodesPage({ isAdmin, t }: Props) {
           <div className="ll-row">
             <button className="ll-btn" onClick={() => void genPairingToken()}><KeyRound size={13} /> {t("nodes.pairing")}</button>
             <button className="ll-btn" onClick={() => setImportOpen(true)}><FileCode2 size={13} /> {t("nodes.import")}</button>
-            <button className="ll-btn ll-btn-primary" onClick={() => setAddOpen(true)}><Plus size={13} /> {t("nodes.add")}</button>
+            <button className="ll-btn ll-btn-primary" onClick={openAddModal}><Plus size={13} /> {t("nodes.add")}</button>
           </div>
         )}
       </div>
@@ -238,8 +291,13 @@ export function NodesPage({ isAdmin, t }: Props) {
                           <ArrowRightLeft size={12} /> Use
                         </button>
                       )}
+                      {isAdmin && (
+                        <button className="ll-icon-btn" title="Edit node" onClick={() => openEditModal(nv)}>
+                          <Pencil size={13} />
+                        </button>
+                      )}
                       {isAdmin && nv.node.role !== "active" && (
-                        <button className="ll-icon-btn" title="Delete node" onClick={() => void removeNode(nv.node.id)}>
+                        <button className="ll-icon-btn" title="Delete node" onClick={() => setDeleteTarget(nv)}>
                           <Trash2 size={13} />
                         </button>
                       )}
@@ -334,7 +392,7 @@ export function NodesPage({ isAdmin, t }: Props) {
                   ))}
                 </div>
               </div>
-              <div className="ll-row" style={{ gap: 6, marginBottom: 8 }}>
+              <div className="ll-row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
                 {nodes.map((nv) => {
                   const active = compareIds.includes(nv.node.id);
                   return (
@@ -362,10 +420,10 @@ export function NodesPage({ isAdmin, t }: Props) {
         </div>
       )}
 
-      {addOpen && (
-        <div className="ll-modal-backdrop" onClick={() => setAddOpen(false)}>
+      {modalOpen && (
+        <div className="ll-modal-backdrop" onClick={() => setModalOpen(false)}>
           <div className="ll-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="ll-modal-head">Register VPS / Exit Node</div>
+            <div className="ll-modal-head">{editingNodeId ? `Edit Node: ${nName}` : "Register VPS / Exit Node"}</div>
             <div className="ll-modal-body">
               <div className="ll-grid-2">
                 <div className="ll-field"><label>Name</label><input className="ll-input" value={nName} onChange={(e) => setNName(e.target.value)} placeholder="e.g. fra-02" /></div>
@@ -384,12 +442,18 @@ export function NodesPage({ isAdmin, t }: Props) {
                   <option value="sing-box">sing-box</option>
                 </select>
               </div>
+              <div className="ll-grid-2">
+                <div className="ll-field"><label>linklab-agent Endpoint (optional)</label><input className="ll-input mono" value={nAgentEP} onChange={(e) => setNAgentEP(e.target.value)} placeholder="https://203.0.113.20:8421" /></div>
+                <div className="ll-field"><label>Agent Token (optional)</label><input className="ll-input mono" type="password" value={nAgentTok} onChange={(e) => setNAgentTok(e.target.value)} placeholder={editingNodeId ? "Leave blank to keep" : "Bearer token"} /></div>
+              </div>
+              <div className="ll-field"><label>Notes</label><input className="ll-input" value={nNotes} onChange={(e) => setNNotes(e.target.value)} placeholder="Optional operator note" /></div>
               <label className="ll-row ll-small"><input type="checkbox" checked={nV6Primary} onChange={(e) => setNV6Primary(e.target.checked)} /> IPv6-Primary node</label>
               <label className="ll-row ll-small"><input type="checkbox" checked={nSharedV4} onChange={(e) => setNSharedV4(e.target.checked)} /> Shared NAT IPv4 egress</label>
+              <label className="ll-row ll-small"><input type="checkbox" checked={nPinned} onChange={(e) => setNPinned(e.target.checked)} /> Pin as primary (protect from marginal failover)</label>
             </div>
             <div className="ll-modal-foot">
-              <button className="ll-btn" onClick={() => setAddOpen(false)}>{t("common.cancel")}</button>
-              <button className="ll-btn ll-btn-primary" onClick={() => void createNode()} disabled={!nName || !nHost}>{t("nodes.add")}</button>
+              <button className="ll-btn" onClick={() => setModalOpen(false)}>{t("common.cancel")}</button>
+              <button className="ll-btn ll-btn-primary" onClick={() => void saveNode()} disabled={!nName || !nHost}>{editingNodeId ? t("common.save") : t("nodes.add")}</button>
             </div>
           </div>
         </div>
@@ -398,14 +462,22 @@ export function NodesPage({ isAdmin, t }: Props) {
       {importOpen && (
         <div className="ll-modal-backdrop" onClick={() => setImportOpen(false)}>
           <div className="ll-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="ll-modal-head">Import from yamabiko.toml</div>
+            <div className="ll-modal-head">Import Protocol Configuration</div>
             <div className="ll-modal-body">
-              <div className="ll-small ll-muted">Paste exits[] or tsubasa:// nodes[]. Passwords and via= credentials are stripped before saving.</div>
-              <textarea className="ll-textarea" rows={7} value={tomlText} onChange={(e) => setTomlText(e.target.value)} placeholder={'exits = ["chi=203.0.113.11:15300"]'} />
+              <div className="ll-field">
+                <label>Config Format</label>
+                <div className="ll-seg">
+                  {(["yamabiko", "wireguard", "mihomo", "sing-box"] as ImportFormat[]).map((f) => (
+                    <button key={f} className={`ll-seg-btn ${importFormat === f ? "active" : ""}`} onClick={() => setImportFormat(f)}>{f}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="ll-small ll-muted">Private keys, passwords, UUIDs, and via= credentials are stripped before saving.</div>
+              <textarea className="ll-textarea" rows={7} value={tomlText} onChange={(e) => setTomlText(e.target.value)} placeholder={IMPORT_PLACEHOLDERS[importFormat]} />
             </div>
             <div className="ll-modal-foot">
               <button className="ll-btn" onClick={() => setImportOpen(false)}>{t("common.cancel")}</button>
-              <button className="ll-btn ll-btn-primary" onClick={() => void importToml()}>{t("nodes.import")}</button>
+              <button className="ll-btn ll-btn-primary" disabled={!tomlText.trim()} onClick={() => void importConfig()}>Import</button>
             </div>
           </div>
         </div>
@@ -437,6 +509,15 @@ export function NodesPage({ isAdmin, t }: Props) {
         ]}
         onConfirm={() => void confirmSwitch()}
         onClose={() => setSwitchTarget(null)}
+      />
+
+      <ConfirmModal
+        open={deleteTarget !== null}
+        title={`Remove node ${deleteTarget?.node.name}?`}
+        description="Removes this node from the LinkLab registry. Existing history/events remain preserved."
+        danger
+        onConfirm={() => void confirmDelete()}
+        onClose={() => setDeleteTarget(null)}
       />
     </div>
   );

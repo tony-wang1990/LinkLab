@@ -14,6 +14,6 @@ LinkLab dynamically probes runtime capabilities on startup. Unsupported features
 
 ## Supported Protocol Cores
 
-- **Yamabiko / Tsubasa** (First-class): HTTP-over-Unix-socket control plane (`/status`, `/nodes`, `/flows`, `/switch`), secret-safe `yamabiko.toml` / `tsubasa://` importer, Ed25519 + SHA-256 verified updates, protocol generation check (`major/10`).
-- **WireGuard** (Extensible): Read-only `wg show all dump` adapter.
-- **Mihomo / sing-box** (Extensible): Clash-compatible REST API adapter.
+- **Yamabiko / Tsubasa** (First-class): HTTP-over-Unix-socket control plane (`/status`, `/nodes`, `/flows`, `/switch` with read-back verification), secret-safe `yamabiko.toml` / `tsubasa://` importer, Ed25519 + SHA-256 verified updates, protocol generation check (`major/10`).
+- **WireGuard** (Read-only adapter): `wg show all dump` parser (interface/peer status, handshake freshness, traffic counters, flows) and secret-stripping `wg-quick` INI importer (`ParseWGDump` / `ParseWGConfig` unit-tested; **live daemon pending**).
+- **Mihomo / sing-box** (Clash-compatible REST API adapter): `/version`, `/proxies`, `/proxies/{name}/delay`, `/connections`, `PUT /proxies/{group}` with `GET` read-back verification, plus secret-stripping `ParseMihomoYAML` / `ParseSingBoxJSON` importers (mock-API integration tested; **live daemon pending**).

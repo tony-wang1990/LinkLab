@@ -1289,6 +1289,11 @@ func (s *Store) ListAPConfigs() ([]APConfig, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) DeleteAPConfig(id string) error {
+	_, err := s.db.Exec(`DELETE FROM ap_configs WHERE id=?`, id)
+	return err
+}
+
 // --- Pairing Tokens ---
 
 func (s *Store) CreatePairingToken(id, tokenHash, label, createdBy string, expiresAt time.Time) error {

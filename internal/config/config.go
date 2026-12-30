@@ -25,8 +25,12 @@ type Config struct {
 	YamabikoConfig string `yaml:"yamabiko_config"`
 	YamabikoBinary string `yaml:"yamabiko_binary"`
 
-	MihomoAPIURL string `yaml:"mihomo_api_url"`
-	MihomoSecret string `yaml:"mihomo_secret"`
+	ProtocolCore  string `yaml:"protocol_core"` // auto | yamabiko | mihomo | sing-box | wireguard
+	MihomoAPIURL  string `yaml:"mihomo_api_url"`
+	MihomoSecret  string `yaml:"mihomo_secret"`
+	SingBoxAPIURL string `yaml:"singbox_api_url"`
+	SingBoxSecret string `yaml:"singbox_secret"`
+	ProxyGroup    string `yaml:"proxy_group"`
 
 	UpdateBaseURL      string `yaml:"update_base_url"` // empty = https://api.github.com
 	ReleaseDownloadURL string `yaml:"release_download_url"`

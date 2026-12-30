@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Check, Download, Search } from "lucide-react";
+import { Check, Download, Search, X } from "lucide-react";
 import { apiRequest } from "../api";
-import type { TimelineEvent } from "../types";
+import type { DeviceRecord, NodeView, TimelineEvent } from "../types";
 import { formatRelativeTime } from "../format";
 
 interface Props {
@@ -13,28 +13,50 @@ const CATEGORIES = ["", "device", "wireless", "wan", "failover", "update", "poli
 
 export function HistoryPage({ isAdmin, t }: Props) {
   const [events, setEvents] = useState<TimelineEvent[]>([]);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [nodes, setNodes] = useState<NodeView[]>([]);
   const [cat, setCat] = useState("");
   const [sev, setSev] = useState("");
+  const [since, setSince] = useState("");
+  const [device, setDevice] = useState("");
+  const [node, setNode] = useState("");
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<TimelineEvent | null>(null);
 
-  const load = async () => {
+  const buildQuery = () => {
     const params = new URLSearchParams();
     if (cat) params.set("category", cat);
     if (sev) params.set("severity", sev);
+    if (since) params.set("since", since);
+    if (device) params.set("device", device);
+    if (node) params.set("node", node);
     if (q) params.set("q", q);
-    const res = await apiRequest<{ events: TimelineEvent[] }>(`/api/v1/events?${params.toString()}`);
+    return params.toString();
+  };
+
+  const load = async () => {
+    const qs = buildQuery();
+    const res = await apiRequest<{ events: TimelineEvent[] }>(`/api/v1/events${qs ? `?${qs}` : ""}`);
     setEvents(res.events || []);
   };
 
   useEffect(() => {
+    void Promise.all([
+      apiRequest<{ devices: DeviceRecord[] }>("/api/v1/devices").then((r) => setDevices(r.devices || [])).catch(() => {}),
+      apiRequest<{ nodes: NodeView[] }>("/api/v1/nodes").then((r) => setNodes(r.nodes || [])).catch(() => {}),
+    ]);
+  }, []);
+
+  useEffect(() => {
     void load();
-  }, [cat, sev, q]);
+  }, [cat, sev, since, device, node, q]);
 
   const ack = async (id: number) => {
     await apiRequest(`/api/v1/events/${id}/ack`, { method: "POST" });
     await load();
   };
+
+  const exportQS = buildQuery();
 
   return (
     <div className="ll-page">
@@ -42,10 +64,10 @@ export function HistoryPage({ isAdmin, t }: Props) {
         <h1 className="ll-page-title">{t("nav.history")}</h1>
         {isAdmin && (
           <div className="ll-row">
-            <a className="ll-btn" href="/api/v1/events/export?format=json" download>
+            <a className="ll-btn" href={`/api/v1/events/export?format=json${exportQS ? `&${exportQS}` : ""}`} download>
               <Download size={13} /> Export JSON
             </a>
-            <a className="ll-btn" href="/api/v1/events/export?format=csv" download>
+            <a className="ll-btn" href={`/api/v1/events/export?format=csv${exportQS ? `&${exportQS}` : ""}`} download>
               <Download size={13} /> Export CSV
             </a>
           </div>
@@ -53,12 +75,18 @@ export function HistoryPage({ isAdmin, t }: Props) {
       </div>
 
       <div className="ll-card ll-card-tight">
-        <div className="ll-row-between">
-          <div className="ll-row">
+        <div className="ll-row-between" style={{ flexWrap: "wrap", gap: 8 }}>
+          <div className="ll-row" style={{ flexWrap: "wrap", gap: 8 }}>
             <div style={{ position: "relative" }}>
               <Search size={13} style={{ position: "absolute", left: 9, top: 10, color: "var(--ll-ink-3)" }} />
-              <input className="ll-input" style={{ paddingLeft: 28, width: 220 }} placeholder="Filter events…" value={q} onChange={(e) => setQ(e.target.value)} />
+              <input className="ll-input" style={{ paddingLeft: 28, width: 190 }} placeholder="Filter events…" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
+            <select className="ll-select" value={since} onChange={(e) => setSince(e.target.value)}>
+              <option value="">All Time</option>
+              <option value="24h">Last 24h</option>
+              <option value="7d">Last 7d</option>
+              <option value="30d">Last 30d</option>
+            </select>
             <select className="ll-select" value={cat} onChange={(e) => setCat(e.target.value)}>
               {CATEGORIES.map((c) => <option key={c || "all"} value={c}>{c ? c.toUpperCase() : "All Categories"}</option>)}
             </select>
@@ -69,6 +97,18 @@ export function HistoryPage({ isAdmin, t }: Props) {
               <option value="error">Error</option>
               <option value="critical">Critical</option>
             </select>
+            {nodes.length > 0 && (
+              <select className="ll-select" value={node} onChange={(e) => setNode(e.target.value)}>
+                <option value="">All Nodes</option>
+                {nodes.map((n) => <option key={n.node.id} value={n.node.id}>{n.node.name}</option>)}
+              </select>
+            )}
+            {devices.length > 0 && (
+              <select className="ll-select" value={device} onChange={(e) => setDevice(e.target.value)}>
+                <option value="">All Devices</option>
+                {devices.map((d) => <option key={d.mac} value={d.mac}>{d.alias || d.hostname || d.mac}</option>)}
+              </select>
+            )}
           </div>
           <span className="ll-small ll-muted mono">{events.length} event(s)</span>
         </div>
@@ -114,7 +154,10 @@ export function HistoryPage({ isAdmin, t }: Props) {
           <div className="ll-card">
             <div className="ll-card-head">
               <h2 className="ll-card-title">Event Details #{selected.id}</h2>
-              <span className={`ll-pill ${selected.severity === "error" || selected.severity === "critical" ? "bad" : selected.severity === "warn" ? "warn" : "blue"}`}>{selected.severity}</span>
+              <div className="ll-row">
+                <span className={`ll-pill ${selected.severity === "error" || selected.severity === "critical" ? "bad" : selected.severity === "warn" ? "warn" : "blue"}`}>{selected.severity}</span>
+                <button className="ll-icon-btn" title="Close" onClick={() => setSelected(null)}><X size={15} /></button>
+              </div>
             </div>
             <div className="ll-kv-list">
               <div className="ll-kv-row"><span className="ll-muted">Timestamp</span><span className="mono ll-small">{selected.ts}</span></div>

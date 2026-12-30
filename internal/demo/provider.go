@@ -35,6 +35,8 @@ type Provider struct {
 	lastSwitchAt time.Time
 	layout       map[string][2]float64
 	extraEdges   []model.TopoEdge
+	extraAPs     []model.AccessPointInfo
+	removedAPs   map[string]bool
 	hasFloorplan bool
 	floorplan    any
 	tick         int
@@ -519,7 +521,7 @@ func (p *Provider) activeNodeLocked() *nodeSeed {
 func (p *Provider) apsLocked(now time.Time) []model.AccessPointInfo {
 	spd2500 := 2500
 	noise5, noise2, tx5, tx2 := -94, -89, 24, 20
-	return []model.AccessPointInfo{
+	base := []model.AccessPointInfo{
 		{
 			ID: "router-main", Name: "Primary Router (Stock)", AdapterType: "generic_readonly",
 			Host: "192.0.2.254", Model: "Stock Dual-Band Router", Status: "unsupported",
@@ -538,6 +540,61 @@ func (p *Provider) apsLocked(now time.Time) []model.AccessPointInfo {
 			CollectedAt: now, Simulated: true,
 		},
 	}
+	var out []model.AccessPointInfo
+	for _, a := range base {
+		if p.removedAPs != nil && p.removedAPs[a.ID] {
+			continue
+		}
+		out = append(out, a)
+	}
+	for _, a := range p.extraAPs {
+		if p.removedAPs != nil && p.removedAPs[a.ID] {
+			continue
+		}
+		a.CollectedAt = now
+		out = append(out, a)
+	}
+	return out
+}
+
+func (p *Provider) Throughput(rng string) []model.ThroughputPoint {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if rng == "" || rng == "15m" {
+		return append([]model.ThroughputPoint{}, p.throughput...)
+	}
+	now := time.Now().UTC()
+	count := 60
+	step := time.Minute
+	phase := 1.0
+	baseRx := 115_000_000.0
+	baseTx := 24_000_000.0
+	switch rng {
+	case "1h":
+		count, step, phase = 60, time.Minute, 1.4
+	case "24h":
+		count, step, phase, baseRx, baseTx = 48, 30*time.Minute, 2.2, 95_000_000.0, 21_000_000.0
+	case "7d":
+		count, step, phase, baseRx, baseTx = 56, 3*time.Hour, 3.1, 82_000_000.0, 18_500_000.0
+	case "30d":
+		count, step, phase, baseRx, baseTx = 60, 12*time.Hour, 4.3, 76_000_000.0, 17_000_000.0
+	}
+	pts := make([]model.ThroughputPoint, 0, count)
+	for i := count - 1; i >= 0; i-- {
+		ts := now.Add(-time.Duration(i) * step)
+		wave := 0.55 + 0.45*math.Sin(float64(i)*0.28+phase)
+		burst := 0.15 * math.Cos(float64(i)*0.73+phase)
+		rx := math.Max(4_000_000, baseRx*(wave+burst))
+		tx := math.Max(1_500_000, baseTx*(0.65+0.35*math.Cos(float64(i)*0.22+phase)))
+		cpu := round1(11.0 + 9.0*wave)
+		temp := round1(41.0 + 6.0*wave)
+		h := 94
+		pts = append(pts, model.ThroughputPoint{
+			Timestamp: ts, WanRxBps: rx, WanTxBps: tx, LanRxBps: rx * 0.88, LanTxBps: tx * 0.88,
+			CPUPct: &cpu, TempC: &temp, HealthScore: &h, Source: "demo:simulated", Validity: model.ValiditySimulated,
+		})
+	}
+	return pts
 }
 
 func (p *Provider) nodeViewsLocked(now time.Time) []model.NodeView {
@@ -690,6 +747,47 @@ func (p *Provider) AddNode(n model.NodeRecord) model.NodeRecord {
 	return n
 }
 
+func (p *Provider) UpdateNode(id string, patch model.NodeRecord) (model.NodeRecord, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.nodes {
+		if p.nodes[i].record.ID == id {
+			r := &p.nodes[i].record
+			if patch.Name != "" {
+				r.Name = patch.Name
+			}
+			if patch.Region != "" {
+				r.Region = patch.Region
+			}
+			if patch.Host != "" {
+				r.Host = patch.Host
+			}
+			if patch.Port > 0 {
+				r.Port = patch.Port
+			}
+			if patch.Protocol != "" {
+				r.Protocol = patch.Protocol
+			}
+			if patch.Notes != "" {
+				r.Notes = patch.Notes
+			}
+			r.IPv6Primary = patch.IPv6Primary
+			r.SharedIPv4 = patch.SharedIPv4
+			r.Pinned = patch.Pinned
+			if patch.AgentEndpoint != "" {
+				r.AgentEndpoint = patch.AgentEndpoint
+			}
+			if patch.HasAgentToken {
+				r.HasAgentToken = true
+			}
+			r.UpdatedAt = time.Now().UTC()
+			p.addEventLocked("system", "info", "admin", "", id, "Updated node "+r.Name, fmt.Sprintf("Updated metadata for %s (%s).", r.Name, r.Region))
+			return *r, true
+		}
+	}
+	return model.NodeRecord{}, false
+}
+
 func (p *Provider) DeleteNode(id string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -838,6 +936,56 @@ func (p *Provider) APs() []model.AccessPointInfo {
 	return p.apsLocked(time.Now().UTC())
 }
 
+func (p *Provider) UpsertAP(ap model.AccessPointInfo) model.AccessPointInfo {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.removedAPs == nil {
+		p.removedAPs = map[string]bool{}
+	}
+	delete(p.removedAPs, ap.ID)
+	ap.CollectedAt = time.Now().UTC()
+	ap.Simulated = true
+	if ap.Status == "" {
+		if ap.AdapterType == "generic_readonly" {
+			ap.Status = "unsupported"
+			if ap.Reason == "" {
+				ap.Reason = "Generic read-only AP adapter (wireless telemetry disabled)"
+			}
+		} else {
+			ap.Status = "online"
+		}
+	}
+	if ap.Source == "" {
+		ap.Source = "demo:simulated"
+	}
+	for i := range p.extraAPs {
+		if p.extraAPs[i].ID == ap.ID {
+			p.extraAPs[i] = ap
+			return ap
+		}
+	}
+	p.extraAPs = append(p.extraAPs, ap)
+	p.addEventLocked("wireless", "info", "admin", "", "", "Configured AP adapter "+ap.Name, fmt.Sprintf("%s (%s)", ap.Host, ap.AdapterType))
+	return ap
+}
+
+func (p *Provider) DeleteAP(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.removedAPs == nil {
+		p.removedAPs = map[string]bool{}
+	}
+	p.removedAPs[id] = true
+	for i := range p.extraAPs {
+		if p.extraAPs[i].ID == id {
+			p.extraAPs = append(p.extraAPs[:i], p.extraAPs[i+1:]...)
+			break
+		}
+	}
+	p.addEventLocked("wireless", "info", "admin", "", "", "Removed AP adapter "+id, "Removed from demo registry.")
+	return true
+}
+
 func (p *Provider) Topology() model.TopologyGraph {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -949,7 +1097,19 @@ func (p *Provider) AddEdge(e model.TopoEdge) {
 	p.extraEdges = append(p.extraEdges, e)
 }
 
-func (p *Provider) Events(cat, sev, device, node, search string) []model.TimelineEvent {
+func (p *Provider) DeleteEdge(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.extraEdges {
+		if p.extraEdges[i].ID == id {
+			p.extraEdges = append(p.extraEdges[:i], p.extraEdges[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Provider) Events(cat, sev, device, node, search string, since time.Time) []model.TimelineEvent {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := []model.TimelineEvent{}
@@ -965,6 +1125,9 @@ func (p *Provider) Events(cat, sev, device, node, search string) []model.Timelin
 			continue
 		}
 		if node != "" && e.NodeID != node {
+			continue
+		}
+		if !since.IsZero() && e.Timestamp.Before(since) {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(e.Title+" "+e.Summary), q) {
@@ -1293,6 +1456,35 @@ func (p *Provider) GetBackupPayload(id string) (model.BackupMeta, string, bool) 
 		}
 	}
 	return model.BackupMeta{}, "", false
+}
+
+func (p *Provider) RestoreBackup(id, actor string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	found := false
+	for _, b := range p.backups {
+		if b.meta.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	now := time.Now().UTC()
+	rb := make([]byte, 4)
+	_, _ = rand.Read(rb)
+	raw, _ := json.MarshalIndent(map[string]any{
+		"version": "1", "redacted": true, "pre_restore_of": id, "nodes_count": len(p.nodes), "policies_count": len(p.policies),
+	}, "", "  ")
+	pre := model.BackupMeta{
+		ID: "bkp-pre-" + hex.EncodeToString(rb), CreatedAt: now, CreatedBy: actor,
+		Label: "Auto pre_restore safety snapshot", Trigger: "pre_restore", Redacted: true, SizeBytes: int64(len(raw)),
+		SHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+	}
+	p.backups = append([]backupItem{{meta: pre, payload: string(raw)}}, p.backups...)
+	p.addEventLocked("backup", "info", actor, "", "", "Restored backup "+id, "Created pre_restore snapshot "+pre.ID+" before restoring "+id+".")
+	return true
 }
 
 func (p *Provider) addEventLocked(cat, sev, actor, mac, node, title, summary string) {

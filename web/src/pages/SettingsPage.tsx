@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Archive, Cpu, Download, Plus, RotateCcw, Shield, Trash2, Users } from "lucide-react";
+import { Archive, Cpu, Download, KeyRound, LogOut, Plus, RotateCcw, Shield, Trash2, Users } from "lucide-react";
 import { apiRequest } from "../api";
 import type { BackupMeta, CapabilityMatrix, SessionInfo } from "../types";
 import type { Lang } from "../i18n";
@@ -12,6 +12,17 @@ interface UserRow {
   role: "admin" | "viewer";
   disabled: boolean;
   created_at: string;
+}
+
+interface RuntimeSettings {
+  version: string;
+  demo_mode: boolean;
+  listen: string;
+  tls_enabled: boolean;
+  allow_public_bind: boolean;
+  retention_days: number;
+  protocol_adapter: string;
+  auto_install_updates: boolean;
 }
 
 interface Props {
@@ -29,18 +40,28 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
   const [backups, setBackups] = useState<BackupMeta[]>([]);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [users, setUsers] = useState<UserRow[]>([]);
+  const [runtime, setRuntime] = useState<RuntimeSettings | null>(null);
+  const [retentionInput, setRetentionInput] = useState(30);
   const [newUser, setNewUser] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newRole, setNewRole] = useState<"admin" | "viewer">("viewer");
+  const [resetUser, setResetUser] = useState<UserRow | null>(null);
+  const [resetPass, setResetPass] = useState("");
+  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [diffText, setDiffText] = useState<string>("");
   const [restoreTarget, setRestoreTarget] = useState<BackupMeta | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
 
   const load = async () => {
-    const b = await apiRequest<{ backups: BackupMeta[] }>("/api/v1/backups");
+    const [b, s, rt] = await Promise.all([
+      apiRequest<{ backups: BackupMeta[] }>("/api/v1/backups"),
+      apiRequest<{ sessions: SessionInfo[] }>("/api/v1/auth/sessions"),
+      apiRequest<RuntimeSettings>("/api/v1/settings"),
+    ]);
     setBackups(b.backups || []);
-    const s = await apiRequest<{ sessions: SessionInfo[] }>("/api/v1/auth/sessions");
     setSessions(s.sessions || []);
+    setRuntime(rt);
+    setRetentionInput(rt.retention_days || 30);
     if (isAdmin) {
       const u = await apiRequest<{ users: UserRow[] }>("/api/v1/users");
       setUsers(u.users || []);
@@ -66,15 +87,25 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
     if (!restoreTarget) return;
     const id = restoreTarget.id;
     setRestoreTarget(null);
-    await apiRequest(`/api/v1/backups/${id}/restore`, { method: "POST", body: JSON.stringify({ confirm: true }) });
-    setMsg({ kind: "ok", text: `Restored ${id} (pre-restore backup automatically preserved).` });
-    await load();
+    try {
+      await apiRequest(`/api/v1/backups/${id}/restore`, { method: "POST", body: JSON.stringify({ confirm: true }) });
+      setMsg({ kind: "ok", text: `Restored ${id} (pre-restore backup automatically preserved).` });
+      await load();
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Restore failed" });
+    }
   };
 
   const revokeSession = async (id: string) => {
     await apiRequest(`/api/v1/auth/sessions/${id}`, { method: "DELETE" });
     setMsg({ kind: "ok", text: "Session revoked immediately." });
     await load();
+  };
+
+  const revokeAll = async () => {
+    setRevokeAllOpen(false);
+    await apiRequest("/api/v1/auth/sessions/revoke-all", { method: "POST" });
+    window.location.reload();
   };
 
   const createUser = async () => {
@@ -97,12 +128,44 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
     await load();
   };
 
+  const changeUserRole = async (u: UserRow, role: "admin" | "viewer") => {
+    try {
+      await apiRequest(`/api/v1/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ role }) });
+      setMsg({ kind: "ok", text: `Updated role for ${u.username} to ${role}.` });
+      await load();
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Role update failed" });
+    }
+  };
+
+  const submitResetPassword = async () => {
+    if (!resetUser || resetPass.length < 8) return;
+    try {
+      await apiRequest(`/api/v1/users/${resetUser.id}`, { method: "PATCH", body: JSON.stringify({ password: resetPass }) });
+      setMsg({ kind: "ok", text: `Password reset for ${resetUser.username}.` });
+      setResetUser(null);
+      setResetPass("");
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Reset failed" });
+    }
+  };
+
   const deleteUser = async (id: number) => {
     try {
       await apiRequest(`/api/v1/users/${id}`, { method: "DELETE" });
       await load();
     } catch (ex) {
       setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Delete failed" });
+    }
+  };
+
+  const saveRetention = async () => {
+    try {
+      await apiRequest("/api/v1/settings", { method: "PUT", body: JSON.stringify({ retention_days: retentionInput }) });
+      setMsg({ kind: "ok", text: `Saved retention policy (${retentionInput} days).` });
+      await load();
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Save failed" });
     }
   };
 
@@ -170,8 +233,11 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
       {tab === "sessions" && (
         <div className="ll-stack">
           <div className="ll-card" style={{ padding: 0, overflow: "hidden" }}>
-            <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--ll-hairline)" }}>
+            <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--ll-hairline)" }} className="ll-row-between">
               <h2 className="ll-card-title">Active Sessions & Remembered Devices</h2>
+              <button className="ll-btn ll-btn-danger" style={{ height: 28 }} onClick={() => setRevokeAllOpen(true)}>
+                <LogOut size={12} /> Sign Out All Devices
+              </button>
             </div>
             <div className="ll-table-wrap">
               <table className="ll-table">
@@ -199,9 +265,9 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
             <div className="ll-card" style={{ padding: 0, overflow: "hidden" }}>
               <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--ll-hairline)" }} className="ll-row-between">
                 <h2 className="ll-card-title">{t("set.users")}</h2>
-                <div className="ll-row">
-                  <input className="ll-input" style={{ width: 130 }} placeholder="username" value={newUser} onChange={(e) => setNewUser(e.target.value)} />
-                  <input className="ll-input" style={{ width: 140 }} type="password" placeholder="min 8 chars" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+                <div className="ll-row" style={{ flexWrap: "wrap", gap: 6 }}>
+                  <input className="ll-input" style={{ width: 120 }} placeholder="username" value={newUser} onChange={(e) => setNewUser(e.target.value)} />
+                  <input className="ll-input" style={{ width: 130 }} type="password" placeholder="min 8 chars" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
                   <select className="ll-select" value={newRole} onChange={(e) => setNewRole(e.target.value as "admin" | "viewer")}>
                     <option value="viewer">viewer (Read-Only)</option>
                     <option value="admin">admin</option>
@@ -218,11 +284,19 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
                     {users.map((u) => (
                       <tr key={u.id}>
                         <td className="mono" style={{ fontWeight: 600 }}>{u.username}</td>
-                        <td><span className={`ll-pill ${u.role === "admin" ? "blue" : ""}`}>{u.role}</span></td>
+                        <td>
+                          <select className="ll-select" style={{ height: 26, fontSize: 12 }} value={u.role} onChange={(e) => void changeUserRole(u, e.target.value as "admin" | "viewer")}>
+                            <option value="viewer">viewer</option>
+                            <option value="admin">admin</option>
+                          </select>
+                        </td>
                         <td><span className={`ll-pill ${u.disabled ? "bad" : "ok"}`}>{u.disabled ? "disabled" : "active"}</span></td>
                         <td className="mono ll-small">{u.created_at.slice(0, 10)}</td>
                         <td>
                           <div className="ll-row">
+                            <button className="ll-btn" style={{ height: 24, padding: "0 8px" }} onClick={() => { setResetUser(u); setResetPass(""); }}>
+                              <KeyRound size={11} /> Reset PW
+                            </button>
                             <button className="ll-btn" style={{ height: 24, padding: "0 8px" }} onClick={() => void toggleDisableUser(u)}>
                               {u.disabled ? "Enable" : "Disable"}
                             </button>
@@ -274,7 +348,7 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
       {tab === "appearance" && (
         <div className="ll-grid-2">
           <div className="ll-card">
-            <h2 className="ll-card-title" style={{ marginBottom: 12 }}>Theme & Language</h2>
+            <h2 className="ll-card-title" style={{ marginBottom: 12 }}>Theme, Language & Retention</h2>
             <div className="ll-kv-list">
               <div className="ll-kv-row">
                 <span>Color Theme</span>
@@ -290,19 +364,55 @@ export function SettingsPage({ caps, isAdmin, theme, lang, onTheme, onLang, t }:
                   <button className={`ll-seg-btn ${lang === "zh" ? "active" : ""}`} onClick={() => onLang("zh")}>中文</button>
                 </div>
               </div>
+              <div className="ll-kv-row">
+                <span>History Retention (Days)</span>
+                <div className="ll-row" style={{ gap: 6 }}>
+                  <input className="ll-input mono" style={{ width: 80, height: 28 }} type="number" min={1} max={3650} disabled={!isAdmin} value={retentionInput} onChange={(e) => setRetentionInput(Number(e.target.value))} />
+                  {isAdmin && <button className="ll-btn" style={{ height: 28 }} onClick={() => void saveRetention()}>Save</button>}
+                </div>
+              </div>
             </div>
           </div>
           <div className="ll-card">
-            <h2 className="ll-card-title" style={{ marginBottom: 12 }}>Security Posture</h2>
+            <h2 className="ll-card-title" style={{ marginBottom: 12 }}>Runtime Security Posture</h2>
             <div className="ll-kv-list">
+              <div className="ll-kv-row"><span className="ll-muted">Version / Listen</span><span className="mono ll-small">{runtime ? `${runtime.version} · ${runtime.listen}` : "—"}</span></div>
+              <div className="ll-kv-row"><span className="ll-muted">Protocol Adapter</span><span className="ll-pill mono">{runtime?.protocol_adapter || "—"}</span></div>
+              <div className="ll-kv-row"><span className="ll-muted">Direct TLS</span><span className={`ll-pill ${runtime?.tls_enabled ? "ok" : "warn"}`}>{runtime?.tls_enabled ? "Enabled" : "Proxy / Loopback"}</span></div>
+              <div className="ll-kv-row"><span className="ll-muted">Public Bind Guard</span><span className={`ll-pill ${runtime?.allow_public_bind ? "warn" : "ok"}`}>{runtime?.allow_public_bind ? "Opted In" : "Protected"}</span></div>
               <div className="ll-kv-row"><span className="ll-muted">Session Cookie</span><span className="ll-pill ok">HttpOnly · SameSite=Lax</span></div>
-              <div className="ll-kv-row"><span className="ll-muted">CSRF Guard</span><span className="ll-pill ok">Header + Origin Check</span></div>
-              <div className="ll-kv-row"><span className="ll-muted">Secret Storage</span><span className="ll-pill ok">Never in URL / localStorage</span></div>
               <div className="ll-kv-row"><span className="ll-muted">Auto-Install Updates</span><span className="ll-pill ok">Disabled (Confirm Required)</span></div>
             </div>
           </div>
         </div>
       )}
+
+      {resetUser && (
+        <div className="ll-modal-backdrop" onClick={() => setResetUser(null)}>
+          <div className="ll-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="ll-modal-head">Reset Password — {resetUser.username}</div>
+            <div className="ll-modal-body">
+              <div className="ll-field">
+                <label>New Password (min 8 characters)</label>
+                <input className="ll-input" type="password" value={resetPass} onChange={(e) => setResetPass(e.target.value)} />
+              </div>
+            </div>
+            <div className="ll-modal-foot">
+              <button className="ll-btn" onClick={() => setResetUser(null)}>{t("common.cancel")}</button>
+              <button className="ll-btn ll-btn-primary" disabled={resetPass.length < 8} onClick={() => void submitResetPassword()}>Reset Password</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        open={revokeAllOpen}
+        title="Sign out all active devices?"
+        description="Immediately revokes all persistent and active sessions for your account across every browser and phone."
+        danger
+        onConfirm={() => void revokeAll()}
+        onClose={() => setRevokeAllOpen(false)}
+      />
 
       <ConfirmModal
         open={restoreTarget !== null}

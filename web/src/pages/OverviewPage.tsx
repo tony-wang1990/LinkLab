@@ -182,7 +182,12 @@ export function OverviewPage({ data, onNavigate, t }: Props) {
             ) : (
               <div className="ll-kv-list">
                 {nodes.slice(0, 6).map((nv) => (
-                  <div className="ll-kv-row" key={nv.node.id}>
+                  <div
+                    className="ll-kv-row"
+                    key={nv.node.id}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => onNavigate("nodes")}
+                  >
                     <div className="ll-row" style={{ gap: 7 }}>
                       <span className={`ll-dot ${nv.node.role === "active" ? "blue" : nv.probe_stats.reachable.value ? "ok" : ""}`} />
                       <span className="mono" style={{ fontWeight: nv.node.role === "active" ? 650 : 500 }}>{nv.node.name}</span>
@@ -349,7 +354,7 @@ export function OverviewPage({ data, onNavigate, t }: Props) {
               ) : (
                 <div className="ll-kv-list">
                   {recent_events.slice(0, 5).map((ev) => (
-                    <div key={ev.id} className="ll-kv-row" style={{ alignItems: "flex-start" }}>
+                    <div key={ev.id} className="ll-kv-row" style={{ alignItems: "flex-start", cursor: "pointer" }} onClick={() => onNavigate("history")}>
                       <div style={{ minWidth: 0 }}>
                         <div className="ll-row" style={{ gap: 6 }}>
                           <span className={`ll-dot ${ev.severity === "error" || ev.severity === "critical" ? "bad" : ev.severity === "warn" ? "warn" : "blue"}`} />
@@ -388,7 +393,7 @@ export function OverviewPage({ data, onNavigate, t }: Props) {
                   </thead>
                   <tbody>
                     {top_devices.map((d) => (
-                      <tr key={d.mac}>
+                      <tr key={d.mac} style={{ cursor: "pointer" }} onClick={() => onNavigate("devices")}>
                         <td>
                           <div className="ll-row" style={{ gap: 6 }}>
                             <span className={`ll-dot ${d.online ? "ok" : ""}`} />

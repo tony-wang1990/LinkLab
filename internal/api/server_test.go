@@ -108,3 +108,123 @@ func TestAPIAuthRBACCSRFAndProductionTruthfulness(t *testing.T) {
 		t.Fatalf("production overview leaked simulated data! demo=%v egress=%s today=%s", ov.DemoMode, ov.Gateway.EgressIPv4.Validity, ov.Traffic.TodayRxBytes.Validity)
 	}
 }
+
+func TestAPINodesAPsImportEventsAndSettings(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "api2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfg := config.Default()
+	cfg.Demo = false
+	hub := telemetry.NewSSEHub()
+	tel := telemetry.NewService(cfg, st, hub)
+	authMgr := auth.NewManager(st, false)
+	srv := NewServer(cfg, st, authMgr, tel, hub)
+	h := srv.Handler()
+
+	// Setup admin
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"admin-password-1"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	cookies := rec.Result().Cookies()
+	var sResp struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &sResp)
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		if method != http.MethodGet {
+			r.Header.Set(auth.CSRFHeaderName, sResp.CSRFToken)
+		}
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, r)
+		return out
+	}
+
+	// 1. Multi-format import: wireguard, mihomo, sing-box
+	wgImport := doReq(http.MethodPost, "/api/v1/nodes/import-yamabiko", `{"format":"wireguard","content":"# wg-test\n[Peer]\nEndpoint = 203.0.113.50:51820\nPrivateKey = DROP_ME\n"}`)
+	if wgImport.Code != http.StatusCreated {
+		t.Fatalf("wireguard import failed: %d %s", wgImport.Code, wgImport.Body.String())
+	}
+	mihomoImport := doReq(http.MethodPost, "/api/v1/nodes/import-yamabiko", `{"format":"mihomo","content":"proxies:\n  - name: m-test\n    type: vless\n    server: 203.0.113.51\n    port: 443\n"}`)
+	if mihomoImport.Code != http.StatusCreated {
+		t.Fatalf("mihomo import failed: %d %s", mihomoImport.Code, mihomoImport.Body.String())
+	}
+	sbImport := doReq(http.MethodPost, "/api/v1/nodes/import-yamabiko", `{"format":"sing-box","content":"{\"outbounds\":[{\"type\":\"shadowsocks\",\"tag\":\"sb-test\",\"server\":\"2001:db8:20::52\",\"server_port\":8388}]}"}`)
+	if sbImport.Code != http.StatusCreated {
+		t.Fatalf("sing-box import failed: %d %s", sbImport.Code, sbImport.Body.String())
+	}
+
+	// 2. PATCH /api/v1/nodes/{id}
+	var created struct {
+		Nodes []model.NodeRecord `json:"nodes"`
+	}
+	_ = json.Unmarshal(wgImport.Body.Bytes(), &created)
+	if len(created.Nodes) != 1 {
+		t.Fatalf("expected 1 imported wg node, got %d", len(created.Nodes))
+	}
+	nodeID := created.Nodes[0].ID
+	patchRec := doReq(http.MethodPatch, "/api/v1/nodes/"+nodeID, `{"region":"Tokyo, JP","pinned":true,"agent_endpoint":"https://203.0.113.50:8421"}`)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("node patch failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var pNode struct {
+		Node model.NodeRecord `json:"node"`
+	}
+	_ = json.Unmarshal(patchRec.Body.Bytes(), &pNode)
+	if pNode.Node.Region != "Tokyo, JP" || !pNode.Node.Pinned || pNode.Node.AgentEndpoint == "" {
+		t.Fatalf("unexpected patched node: %+v", pNode.Node)
+	}
+
+	// 3. AP add & delete
+	apAdd := doReq(http.MethodPost, "/api/v1/wireless/aps", `{"id":"ap-test","name":"Lab AP","adapter_type":"generic_readonly","host":"192.0.2.50"}`)
+	if apAdd.Code != http.StatusCreated {
+		t.Fatalf("ap add failed: %d %s", apAdd.Code, apAdd.Body.String())
+	}
+	apDel := doReq(http.MethodDelete, "/api/v1/wireless/aps/ap-test", "")
+	if apDel.Code != http.StatusOK {
+		t.Fatalf("ap delete failed: %d %s", apDel.Code, apDel.Body.String())
+	}
+
+	// 4. Events since=24h
+	evRec := doReq(http.MethodGet, "/api/v1/events?since=24h", "")
+	if evRec.Code != http.StatusOK {
+		t.Fatalf("events since=24h failed: %d %s", evRec.Code, evRec.Body.String())
+	}
+	var evResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(evRec.Body.Bytes(), &evResp)
+	if evResp.Total == 0 {
+		t.Fatalf("expected events within 24h, got 0")
+	}
+
+	// 5. GET/PUT settings retention_days
+	putSet := doReq(http.MethodPut, "/api/v1/settings", `{"retention_days":90}`)
+	if putSet.Code != http.StatusOK {
+		t.Fatalf("put settings failed: %d %s", putSet.Code, putSet.Body.String())
+	}
+	getSet := doReq(http.MethodGet, "/api/v1/settings", "")
+	if getSet.Code != http.StatusOK {
+		t.Fatalf("get settings failed: %d %s", getSet.Code, getSet.Body.String())
+	}
+	var setResp struct {
+		RetentionDays int    `json:"retention_days"`
+		ProtoAdapter  string `json:"protocol_adapter"`
+	}
+	_ = json.Unmarshal(getSet.Body.Bytes(), &setResp)
+	if setResp.RetentionDays != 90 || setResp.ProtoAdapter == "" {
+		t.Fatalf("unexpected settings response: %+v", setResp)
+	}
+}

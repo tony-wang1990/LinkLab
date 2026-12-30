@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { GitCommitHorizontal, Plus, Upload, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { GitCommitHorizontal, Plus, Trash2, Upload, X } from "lucide-react";
 import { apiRequest } from "../api";
 import type { TopoNode, TopologyGraph } from "../types";
 import { TopologyCanvas } from "../components/TopologyCanvas";
@@ -7,6 +7,32 @@ import { TopologyCanvas } from "../components/TopologyCanvas";
 interface Props {
   isAdmin: boolean;
   t: (k: string) => string;
+}
+
+interface FloorplanRoom {
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+interface FloorplanAP {
+  name: string;
+  x: number;
+  y: number;
+  band?: string;
+}
+interface FloorplanPoint {
+  x: number;
+  y: number;
+  rssi_dbm: number;
+}
+interface FloorplanDoc {
+  width?: number;
+  height?: number;
+  rooms?: FloorplanRoom[];
+  aps?: FloorplanAP[];
+  measurements?: FloorplanPoint[];
 }
 
 export function TopologyPage({ isAdmin, t }: Props) {
@@ -24,7 +50,7 @@ export function TopologyPage({ isAdmin, t }: Props) {
   const [linkMedium, setLinkMedium] = useState("ethernet");
   const [linkLabel, setLinkLabel] = useState("");
   const [floorplan, setFloorplan] = useState<{ configured: boolean; floorplan: unknown }>({ configured: false, floorplan: null });
-  const [fpMsg, setFpMsg] = useState("");
+  const [fpMsg, setFpMsg] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
 
   const load = async () => {
     const g = await apiRequest<TopologyGraph>("/api/v1/topology");
@@ -40,6 +66,20 @@ export function TopologyPage({ isAdmin, t }: Props) {
   useEffect(() => {
     void load();
   }, []);
+
+  const connectedEdges = useMemo(() => {
+    if (!graph || !selected) return [];
+    return graph.edges.filter((e) => e.source === selected.id || e.target === selected.id);
+  }, [graph, selected]);
+
+  const fpDoc = useMemo<FloorplanDoc | null>(() => {
+    if (!floorplan.configured || !floorplan.floorplan || typeof floorplan.floorplan !== "object") return null;
+    const d = floorplan.floorplan as FloorplanDoc;
+    if ((Array.isArray(d.rooms) && d.rooms.length > 0) || (Array.isArray(d.aps) && d.aps.length > 0) || (Array.isArray(d.measurements) && d.measurements.length > 0)) {
+      return d;
+    }
+    return null;
+  }, [floorplan]);
 
   const savePositions = async (positions: Record<string, [number, number]>) => {
     if (!isAdmin) return;
@@ -60,17 +100,30 @@ export function TopologyPage({ isAdmin, t }: Props) {
     await load();
   };
 
+  const deleteCustomEdge = async (edgeId: string) => {
+    if (!isAdmin) return;
+    await apiRequest(`/api/v1/topology/override/${encodeURIComponent(edgeId)}`, { method: "DELETE" });
+    await load();
+  };
+
   const handleImportFloorplan = async (file: File | undefined) => {
     if (!file || !isAdmin) return;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
       await apiRequest("/api/v1/topology/floorplan", { method: "PUT", body: JSON.stringify(parsed) });
-      setFpMsg("Floor plan imported.");
+      setFpMsg({ kind: "ok", text: "Floor plan imported." });
       void load();
     } catch {
-      setFpMsg("Invalid JSON floor plan file.");
+      setFpMsg({ kind: "bad", text: "Invalid JSON floor plan file." });
     }
+  };
+
+  const clearFloorplan = async () => {
+    if (!isAdmin) return;
+    await apiRequest("/api/v1/topology/floorplan", { method: "DELETE" });
+    setFpMsg({ kind: "ok", text: "Floor plan cleared." });
+    await load();
   };
 
   return (
@@ -134,7 +187,7 @@ export function TopologyPage({ isAdmin, t }: Props) {
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: selected ? "minmax(0,1fr) 290px" : "1fr", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: selected ? "minmax(0,1fr) 310px" : "1fr", gap: 16 }}>
             {graph ? (
               <TopologyCanvas
                 graph={graph}
@@ -168,6 +221,31 @@ export function TopologyPage({ isAdmin, t }: Props) {
                     <span className="ll-small">{selected.provenance_note}</span>
                   </div>
                 </div>
+
+                {connectedEdges.length > 0 && (
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--ll-hairline)" }}>
+                    <div className="ll-small" style={{ fontWeight: 600, marginBottom: 6 }}>Links ({connectedEdges.length})</div>
+                    <div className="ll-kv-list">
+                      {connectedEdges.map((e) => {
+                        const isCustom = e.id.startsWith("custom:");
+                        const other = e.source === selected.id ? e.target : e.source;
+                        return (
+                          <div key={e.id} className="ll-kv-row" style={{ gap: 6 }}>
+                            <div style={{ minWidth: 0 }}>
+                              <div className="mono ll-small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{other}</div>
+                              <div className="ll-small ll-muted">{e.medium} · {e.origin}{e.label ? ` · ${e.label}` : ""}</div>
+                            </div>
+                            {isCustom && isAdmin && (
+                              <button className="ll-icon-btn" title="Remove custom link" onClick={() => void deleteCustomEdge(e.id)}>
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -179,20 +257,58 @@ export function TopologyPage({ isAdmin, t }: Props) {
           <div className="ll-card-head">
             <h2 className="ll-card-title">{t("topo.floorplan")} & RF Coverage</h2>
             {isAdmin && (
-              <label className="ll-btn" style={{ cursor: "pointer" }}>
-                <Upload size={13} />
-                Import JSON
-                <input type="file" accept=".json" hidden onChange={(e) => void handleImportFloorplan(e.target.files?.[0])} />
-              </label>
+              <div className="ll-row">
+                {floorplan.configured && (
+                  <button className="ll-btn ll-btn-danger" onClick={() => void clearFloorplan()}>
+                    <Trash2 size={13} /> Clear
+                  </button>
+                )}
+                <label className="ll-btn" style={{ cursor: "pointer" }}>
+                  <Upload size={13} />
+                  Import JSON
+                  <input type="file" accept=".json" hidden onChange={(e) => void handleImportFloorplan(e.target.files?.[0])} />
+                </label>
+              </div>
             )}
           </div>
-          {fpMsg && <div className="ll-banner ok" style={{ marginBottom: 12 }}>{fpMsg}</div>}
+          {fpMsg && <div className={`ll-banner ${fpMsg.kind}`} style={{ marginBottom: 12 }}>{fpMsg.text}</div>}
           {!floorplan.configured ? (
             <div className="ll-empty">
               No floor plan or RF calibration measurements have been imported. LinkLab does not fabricate synthetic heatmaps or wall layouts.
             </div>
           ) : (
-            <pre className="ll-code-log">{JSON.stringify(floorplan.floorplan, null, 2)}</pre>
+            <div className="ll-stack">
+              {fpDoc && (
+                <svg
+                  viewBox={`0 0 ${fpDoc.width || 800} ${fpDoc.height || 500}`}
+                  style={{ width: "100%", maxHeight: 420, background: "var(--ll-surface-2)", borderRadius: 10, border: "1px solid var(--ll-hairline)" }}
+                >
+                  {(fpDoc.rooms || []).map((r, i) => (
+                    <g key={`rm-${i}`}>
+                      <rect x={r.x} y={r.y} width={r.w} height={r.h} fill="var(--ll-surface)" stroke="var(--ll-border)" strokeWidth="2" rx="4" />
+                      <text x={r.x + 10} y={r.y + 20} fontSize="12" fill="var(--ll-ink-2)">{r.name}</text>
+                    </g>
+                  ))}
+                  {(fpDoc.measurements || []).map((m, i) => {
+                    const col = m.rssi_dbm >= -60 ? "var(--ll-green)" : m.rssi_dbm >= -72 ? "var(--ll-amber)" : "var(--ll-red)";
+                    return (
+                      <g key={`pt-${i}`}>
+                        <circle cx={m.x} cy={m.y} r="10" fill={col} opacity="0.28" />
+                        <circle cx={m.x} cy={m.y} r="4" fill={col} />
+                        <text x={m.x + 8} y={m.y + 4} fontSize="10" fill="var(--ll-ink-2)">{m.rssi_dbm}dBm</text>
+                      </g>
+                    );
+                  })}
+                  {(fpDoc.aps || []).map((a, i) => (
+                    <g key={`ap-${i}`}>
+                      <circle cx={a.x} cy={a.y} r="8" fill="var(--ll-blue)" />
+                      <text x={a.x + 12} y={a.y + 4} fontSize="11" fontWeight="600" fill="var(--ll-ink)">{a.name}{a.band ? ` (${a.band})` : ""}</text>
+                    </g>
+                  ))}
+                </svg>
+              )}
+              <pre className="ll-code-log">{JSON.stringify(floorplan.floorplan, null, 2)}</pre>
+            </div>
           )}
         </div>
       )}

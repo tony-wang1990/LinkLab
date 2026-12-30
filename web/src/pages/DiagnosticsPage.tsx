@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Activity, Gauge, Play, ShieldCheck } from "lucide-react";
+import { Activity, ArrowRightLeft, Gauge, Play, ShieldCheck } from "lucide-react";
 import { apiRequest } from "../api";
-import type { DiagnosticReport, FailoverConfig, FailoverDecision, FailoverEvaluation, SpeedtestResult } from "../types";
+import type { DiagnosticReport, FailoverConfig, FailoverDecision, FailoverEvaluation, NodeView, SpeedtestResult } from "../types";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { formatRelativeTime } from "../format";
 
 interface Props {
@@ -14,19 +15,28 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
   const [cfg, setCfg] = useState<FailoverConfig | null>(null);
   const [ev, setEv] = useState<FailoverEvaluation | null>(null);
   const [decisions, setDecisions] = useState<FailoverDecision[]>([]);
+  const [nodes, setNodes] = useState<NodeView[]>([]);
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const [tests, setTests] = useState<SpeedtestResult[]>([]);
   const [spdMode, setSpdMode] = useState<"lan" | "wan" | "exit">("lan");
+  const [targetNodeId, setTargetNodeId] = useState("");
+  const [switchTarget, setSwitchTarget] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
 
   const load = async () => {
-    const f = await apiRequest<{ config: FailoverConfig; evaluation: FailoverEvaluation; decisions: FailoverDecision[] }>("/api/v1/failover");
+    const [f, s, n] = await Promise.all([
+      apiRequest<{ config: FailoverConfig; evaluation: FailoverEvaluation; decisions: FailoverDecision[] }>("/api/v1/failover"),
+      apiRequest<{ results: SpeedtestResult[] }>("/api/v1/diagnostics/speedtest"),
+      apiRequest<{ nodes: NodeView[] }>("/api/v1/nodes"),
+    ]);
     setCfg(f.config);
     setEv(f.evaluation);
     setDecisions(f.decisions || []);
-    const s = await apiRequest<{ results: SpeedtestResult[] }>("/api/v1/diagnostics/speedtest");
     setTests(s.results || []);
+    const list = n.nodes || [];
+    setNodes(list);
+    if (!targetNodeId && list.length > 0) setTargetNodeId(list[0].node.id);
   };
 
   useEffect(() => {
@@ -35,15 +45,38 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
 
   const saveCfg = async () => {
     if (!cfg || !isAdmin) return;
-    await apiRequest("/api/v1/failover/config", { method: "PUT", body: JSON.stringify(cfg) });
-    setMsg("Failover policy saved.");
-    await load();
+    try {
+      await apiRequest("/api/v1/failover/config", { method: "PUT", body: JSON.stringify(cfg) });
+      setMsg({ kind: "ok", text: "Failover policy saved." });
+      await load();
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Save failed" });
+    }
   };
 
   const evaluateDryRun = async () => {
     const next = await apiRequest<FailoverEvaluation>("/api/v1/failover/evaluate", { method: "POST" });
     setEv(next);
-    setMsg("Dry-run evaluation refreshed.");
+    setMsg({ kind: "ok", text: "Dry-run evaluation refreshed." });
+  };
+
+  const confirmSwitch = async () => {
+    if (!switchTarget || !isAdmin) return;
+    const tgt = switchTarget;
+    setSwitchTarget(null);
+    try {
+      const res = await apiRequest<{ decision: { new_conn_verified: boolean; old_conn_note: string } }>(
+        `/api/v1/nodes/${encodeURIComponent(tgt.id)}/activate`,
+        { method: "POST", body: JSON.stringify({ confirm: true }) }
+      );
+      setMsg({
+        kind: "ok",
+        text: `Switched to ${tgt.name} (verified=${String(res.decision.new_conn_verified)}). ${res.decision.old_conn_note}`,
+      });
+      await load();
+    } catch (ex) {
+      setMsg({ kind: "bad", text: ex instanceof Error ? ex.message : "Switch failed" });
+    }
   };
 
   const runDiag = async () => {
@@ -59,7 +92,10 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
   const runSpeed = async () => {
     setBusy(true);
     try {
-      await apiRequest("/api/v1/diagnostics/speedtest", { method: "POST", body: JSON.stringify({ mode: spdMode }) });
+      await apiRequest("/api/v1/diagnostics/speedtest", {
+        method: "POST",
+        body: JSON.stringify({ mode: spdMode, target_node_id: spdMode === "exit" ? targetNodeId : "" }),
+      });
       await load();
     } finally {
       setBusy(false);
@@ -78,7 +114,7 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
         </div>
       </div>
 
-      {msg && <div className="ll-banner ok">{msg}</div>}
+      {msg && <div className={`ll-banner ${msg.kind}`}>{msg.text}</div>}
 
       {tab === "failover" && ev && cfg && (
         <div className="ll-stack">
@@ -90,7 +126,6 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
             <button className="ll-btn" style={{ height: 26 }} onClick={() => void evaluateDryRun()}>Dry-Run Evaluate</button>
           </div>
 
-          {/* Transparent Score Breakdown */}
           <div className="ll-card" style={{ padding: 0, overflow: "hidden" }}>
             <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--ll-hairline)" }} className="ll-row-between">
               <h2 className="ll-card-title">Explainable Candidate Scores (0–100)</h2>
@@ -108,10 +143,11 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
                     <th>Breakdown (L/P/J/S)</th>
                     <th>Total</th>
                     <th>Status</th>
+                    {isAdmin && <th></th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {ev.candidates.length === 0 && <tr><td colSpan={8} className="ll-empty">No nodes to score yet.</td></tr>}
+                  {ev.candidates.length === 0 && <tr><td colSpan={isAdmin ? 9 : 8} className="ll-empty">No nodes to score yet.</td></tr>}
                   {ev.candidates.map((c) => (
                     <tr key={c.node_id} className={c.node_id === ev.active_node_id ? "selected" : ""}>
                       <td className="mono" style={{ fontWeight: 650 }}>{c.node_name} {c.pinned && <span className="ll-pill">pinned</span>}</td>
@@ -122,6 +158,15 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
                       <td className="mono ll-small ll-muted">{c.latency_score} / {c.loss_score} / {c.jitter_score} / {c.stability_score}</td>
                       <td className="mono" style={{ fontWeight: 700 }}>{c.total_score.toFixed(1)}</td>
                       <td>{c.eligible ? <span className="ll-pill ok">Eligible</span> : <span className="ll-pill warn">{c.disqualify_reason}</span>}</td>
+                      {isAdmin && (
+                        <td>
+                          {c.role !== "active" && (
+                            <button className="ll-btn" style={{ height: 24, padding: "0 8px" }} onClick={() => setSwitchTarget({ id: c.node_id, name: c.node_name })}>
+                              <ArrowRightLeft size={11} /> Switch
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -130,7 +175,6 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
           </div>
 
           <div className="ll-grid-2">
-            {/* Anti-Flapping Parameters */}
             <div className="ll-card">
               <div className="ll-card-head">
                 <h2 className="ll-card-title">Anti-Flapping & Safety Policy</h2>
@@ -174,7 +218,6 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
               </div>
             </div>
 
-            {/* Switch History */}
             <div className="ll-card">
               <div className="ll-card-head"><h2 className="ll-card-title">Switch & Verification History</h2></div>
               {decisions.length === 0 ? (
@@ -228,9 +271,9 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
           </div>
 
           <div className="ll-card">
-            <div className="ll-card-head">
+            <div className="ll-card-head" style={{ flexWrap: "wrap", gap: 8 }}>
               <h2 className="ll-card-title"><Gauge size={15} />Controlled On-Demand Speedtest</h2>
-              <div className="ll-row">
+              <div className="ll-row" style={{ flexWrap: "wrap", gap: 6 }}>
                 <div className="ll-seg">
                   {(["lan", "wan", "exit"] as const).map((m) => (
                     <button key={m} className={`ll-seg-btn ${spdMode === m ? "active" : ""}`} onClick={() => setSpdMode(m)}>
@@ -238,6 +281,11 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
                     </button>
                   ))}
                 </div>
+                {spdMode === "exit" && nodes.length > 0 && (
+                  <select className="ll-select" style={{ height: 28 }} value={targetNodeId} onChange={(e) => setTargetNodeId(e.target.value)}>
+                    {nodes.map((n) => <option key={n.node.id} value={n.node.id}>{n.node.name}</option>)}
+                  </select>
+                )}
                 <button className="ll-btn ll-btn-primary" disabled={busy || !isAdmin} onClick={() => void runSpeed()}>Run</button>
               </div>
             </div>
@@ -266,6 +314,14 @@ export function DiagnosticsPage({ isAdmin, t }: Props) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={switchTarget !== null}
+        title={`Switch active exit to ${switchTarget?.name}?`}
+        description="Executes a verified switch through the configured protocol adapter and logs the decision."
+        onConfirm={() => void confirmSwitch()}
+        onClose={() => setSwitchTarget(null)}
+      />
     </div>
   );
 }

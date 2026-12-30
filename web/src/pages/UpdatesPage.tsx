@@ -16,6 +16,7 @@ export function UpdatesPage({ isAdmin, demoMode, t }: Props) {
   const [nodes, setNodes] = useState<NodeView[]>([]);
   const [jobs, setJobs] = useState<UpdateJob[]>([]);
   const [expandedJob, setExpandedJob] = useState<string>("");
+  const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<{ scope: string; component: string; version: string; nodeId?: string; nodeName?: string; simulateFail?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
@@ -146,7 +147,28 @@ export function UpdatesPage({ isAdmin, demoMode, t }: Props) {
             </div>
 
             {c.protocol_gen_note && <div className="ll-small ll-muted" style={{ marginTop: 8 }}>{c.protocol_gen_note}</div>}
-            {c.release_notes && <div className="ll-small" style={{ marginTop: 6, color: "var(--ll-ink-2)" }}>{c.release_notes.slice(0, 140)}</div>}
+            {c.release_notes && (
+              <div className="ll-small" style={{ marginTop: 6, color: "var(--ll-ink-2)" }}>
+                {expandedNotes[c.component] || c.release_notes.length <= 140
+                  ? c.release_notes
+                  : `${c.release_notes.slice(0, 140)}…`}
+                {c.release_notes.length > 140 && (
+                  <button
+                    className="ll-btn ll-btn-ghost"
+                    style={{ height: 20, padding: "0 4px", fontSize: 11, marginLeft: 4 }}
+                    onClick={() => setExpandedNotes((prev) => ({ ...prev, [c.component]: !prev[c.component] }))}
+                  >
+                    {expandedNotes[c.component] ? "Less" : "More"}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {isAdmin && c.component === "linklab" && c.update_available && (
+              <div className="ll-small ll-muted" style={{ marginTop: 10, padding: "8px 10px", background: "var(--ll-surface-2)", borderRadius: 6 }}>
+                Self-update uses the official tarball + <span className="mono">deploy/install.sh</span> (preserving <span className="mono">linklab.db</span>).
+              </div>
+            )}
 
             {isAdmin && c.component === "yamabiko" && c.update_available && (
               <button

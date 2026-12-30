@@ -73,6 +73,7 @@ type Service struct {
 	st       *store.Store
 	gw       *gateway.LinuxGateway
 	yamabiko *protocol.YamabikoAdapter
+	proto    adapter.ProtocolAdapter
 	agentCli *remote.AgentClient
 	hub      *SSEHub
 
@@ -96,11 +97,39 @@ func NewService(cfg config.Config, st *store.Store, hub *SSEHub) *Service {
 	if cfg.YamabikoSocket != "" || cfg.YamabikoConfig != "" {
 		y = protocol.NewYamabikoAdapter(cfg.YamabikoSocket, cfg.YamabikoConfig)
 	}
+	var proto adapter.ProtocolAdapter
+	switch strings.ToLower(strings.TrimSpace(cfg.ProtocolCore)) {
+	case "yamabiko", "yamabiko-tsubasa":
+		if y != nil {
+			proto = y
+		}
+	case "mihomo":
+		if cfg.MihomoAPIURL != "" {
+			proto = protocol.NewMihomoAdapter(cfg.MihomoAPIURL, cfg.MihomoSecret, cfg.ProxyGroup)
+		}
+	case "sing-box", "singbox":
+		if cfg.SingBoxAPIURL != "" {
+			proto = protocol.NewSingBoxAdapter(cfg.SingBoxAPIURL, cfg.SingBoxSecret, cfg.ProxyGroup)
+		} else if cfg.MihomoAPIURL != "" {
+			proto = protocol.NewSingBoxAdapter(cfg.MihomoAPIURL, cfg.MihomoSecret, cfg.ProxyGroup)
+		}
+	case "wireguard", "wg":
+		proto = protocol.NewWireGuardAdapter()
+	default:
+		if y != nil {
+			proto = y
+		} else if cfg.MihomoAPIURL != "" {
+			proto = protocol.NewMihomoAdapter(cfg.MihomoAPIURL, cfg.MihomoSecret, cfg.ProxyGroup)
+		} else if cfg.SingBoxAPIURL != "" {
+			proto = protocol.NewSingBoxAdapter(cfg.SingBoxAPIURL, cfg.SingBoxSecret, cfg.ProxyGroup)
+		}
+	}
 	s := &Service{
 		cfg:         cfg,
 		st:          st,
 		gw:          gateway.NewLinuxGateway(),
 		yamabiko:    y,
+		proto:       proto,
 		agentCli:    remote.NewAgentClient(),
 		hub:         hub,
 		nodeProbes:  map[string]adapter.ProtocolNodeProbe{},
@@ -116,6 +145,7 @@ func NewService(cfg config.Config, st *store.Store, hub *SSEHub) *Service {
 
 func (s *Service) Gateway() *gateway.LinuxGateway       { return s.gw }
 func (s *Service) Yamabiko() *protocol.YamabikoAdapter { return s.yamabiko }
+func (s *Service) Protocol() adapter.ProtocolAdapter   { return s.proto }
 
 func (s *Service) refreshCaps() model.CapabilityMatrix {
 	aps, _ := s.st.ListAPConfigs()
@@ -242,38 +272,48 @@ func (s *Service) CollectOnce(ctx context.Context) {
 func (s *Service) CollectExternalOnce(ctx context.Context) {
 	now := time.Now().UTC()
 
-	// 1. Yamabiko control plane (if configured)
-	if s.yamabiko != nil && s.yamabiko.Configured() {
-		if st, err := s.yamabiko.Status(ctx); err == nil {
-			s.mu.Lock()
-			s.protoStatus = st
-			s.mu.Unlock()
-			if st.Active != "" {
-				nodes, _ := s.st.ListNodes()
-				for _, n := range nodes {
-					if n.Name == st.Active || n.ID == st.Active {
-						_ = s.st.RecordNodeTrafficCounter(n.ID, "gateway_tunnel", st.BytesUp, st.BytesDown, now)
-						rtt := st.RTTMs
-						loss := st.LossPct
-						ok := true
-						_ = s.st.InsertNodeSample(n.ID, "gateway", model.NodeHistoryPoint{
-							SampledAt: now, SourceKind: "gateway", RTTMs: &rtt, LossPct: &loss, Reachable: &ok,
-						}, "", "", "")
+	// 1. Local protocol adapter control plane (Yamabiko, Mihomo, sing-box, or WireGuard)
+	if s.proto != nil {
+		shouldPoll := true
+		if y, ok := s.proto.(*protocol.YamabikoAdapter); ok && !y.Configured() {
+			shouldPoll = false
+		}
+		if shouldPoll {
+			if st, err := s.proto.Status(ctx); err == nil {
+				s.mu.Lock()
+				s.protoStatus = st
+				s.mu.Unlock()
+				if st.Active != "" {
+					nodes, _ := s.st.ListNodes()
+					for _, n := range nodes {
+						if n.Name == st.Active || n.ID == st.Active {
+							_ = s.st.RecordNodeTrafficCounter(n.ID, "gateway_tunnel", st.BytesUp, st.BytesDown, now)
+							rtt := st.RTTMs
+							loss := st.LossPct
+							ok := true
+							_ = s.st.InsertNodeSample(n.ID, "gateway", model.NodeHistoryPoint{
+								SampledAt: now, SourceKind: "gateway", RTTMs: &rtt, LossPct: &loss, Reachable: &ok,
+							}, "", "", "")
+						}
 					}
 				}
+			} else {
+				src := s.proto.Name()
+				if y, ok := s.proto.(*protocol.YamabikoAdapter); ok {
+					src = y.ControlAddr
+				}
+				s.mu.Lock()
+				s.protoStatus = adapter.ProtocolStatus{Adapter: s.proto.Name(), Reachable: false, Error: config.RedactError(err), Source: src, At: now}
+				s.mu.Unlock()
 			}
-		} else {
-			s.mu.Lock()
-			s.protoStatus = adapter.ProtocolStatus{Adapter: "yamabiko-tsubasa", Reachable: false, Error: config.RedactError(err), Source: s.yamabiko.ControlAddr, At: now}
-			s.mu.Unlock()
-		}
 
-		if probes, err := s.yamabiko.ProbeNodes(ctx); err == nil {
-			s.mu.Lock()
-			for _, p := range probes {
-				s.nodeProbes[p.Name] = p
+			if probes, err := s.proto.ProbeNodes(ctx); err == nil {
+				s.mu.Lock()
+				for _, p := range probes {
+					s.nodeProbes[p.Name] = p
+				}
+				s.mu.Unlock()
 			}
-			s.mu.Unlock()
 		}
 	}
 

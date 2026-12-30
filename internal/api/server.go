@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tony-wang1990/LinkLab/internal/adapter"
 	"github.com/tony-wang1990/LinkLab/internal/adapter/protocol"
 	"github.com/tony-wang1990/LinkLab/internal/auth"
 	"github.com/tony-wang1990/LinkLab/internal/backup"
@@ -107,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/topology/override/{key}", ad(s.handleDeleteTopoOverride))
 	mux.HandleFunc("GET /api/v1/topology/floorplan", a(s.handleGetFloorplan))
 	mux.HandleFunc("PUT /api/v1/topology/floorplan", ad(s.handlePutFloorplan))
+	mux.HandleFunc("DELETE /api/v1/topology/floorplan", ad(s.handleDeleteFloorplan))
 
 	// --- Devices & Wireless ---
 	mux.HandleFunc("GET /api/v1/devices", a(s.handleListDevices))
@@ -114,10 +116,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/devices/{mac}/control", ad(s.handleDeviceControl))
 	mux.HandleFunc("GET /api/v1/wireless/aps", a(s.handleListAPs))
 	mux.HandleFunc("POST /api/v1/wireless/aps", ad(s.handleUpsertAP))
+	mux.HandleFunc("DELETE /api/v1/wireless/aps/{id}", ad(s.handleDeleteAP))
 
 	// --- Nodes & VPS Fleet ---
 	mux.HandleFunc("GET /api/v1/nodes", a(s.handleListNodes))
 	mux.HandleFunc("POST /api/v1/nodes", ad(s.handleCreateNode))
+	mux.HandleFunc("PATCH /api/v1/nodes/{id}", ad(s.handleUpdateNode))
 	mux.HandleFunc("DELETE /api/v1/nodes/{id}", ad(s.handleDeleteNode))
 	mux.HandleFunc("GET /api/v1/nodes/{id}/history", a(s.handleNodeHistory))
 	mux.HandleFunc("GET /api/v1/nodes/{id}/ledger", a(s.handleNodeLedger))
@@ -514,8 +518,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleThroughput(w http.ResponseWriter, r *http.Request) {
 	rng := r.URL.Query().Get("range")
 	if s.demo != nil {
-		ov := s.demo.Overview()
-		writeJSON(w, 200, map[string]any{"range": rng, "points": ov.Throughput, "demo_mode": true})
+		writeJSON(w, 200, map[string]any{"range": rng, "points": s.demo.Throughput(rng), "demo_mode": true})
 		return
 	}
 	dur := 15 * time.Minute
@@ -651,7 +654,13 @@ func (s *Server) handleConfirmEdge(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTopoOverride(w http.ResponseWriter, r *http.Request) {
-	_ = s.st.DeleteTopologyOverride(r.PathValue("key"))
+	key := r.PathValue("key")
+	if s.demo != nil {
+		s.demo.DeleteEdge(key)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	_ = s.st.DeleteTopologyOverride(key)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -668,6 +677,14 @@ func (s *Server) handlePutFloorplan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.SetSetting("floorplan_json", fp); err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDeleteFloorplan(w http.ResponseWriter, _ *http.Request) {
+	if err := s.st.SetSetting("floorplan_json", nil); err != nil {
 		writeErr(w, 500, "db_error", err.Error())
 		return
 	}
@@ -803,11 +820,32 @@ func (s *Server) handleUpsertAP(w http.ResponseWriter, r *http.Request) {
 		cfg.AdapterType = "generic_readonly"
 	}
 	cfg.Enabled = true
+	if s.demo != nil {
+		apInfo := s.demo.UpsertAP(model.AccessPointInfo{
+			ID: cfg.ID, Name: cfg.Name, AdapterType: cfg.AdapterType, Host: cfg.Host,
+		})
+		writeJSON(w, 201, map[string]any{"ap": apInfo})
+		return
+	}
 	if err := s.st.UpsertAPConfig(cfg); err != nil {
 		writeErr(w, 500, "db_error", err.Error())
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ap": cfg})
+}
+
+func (s *Server) handleDeleteAP(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.demo != nil {
+		s.demo.DeleteAP(id)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	if err := s.st.DeleteAPConfig(id); err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // --- Nodes & VPS Fleet ---
@@ -863,6 +901,100 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		Title: "Added remote node " + req.Name, Summary: fmt.Sprintf("%s:%d (%s)", req.Host, req.Port, req.Region), Source: "api",
 	})
 	writeJSON(w, 201, map[string]any{"node": req.NodeRecord})
+}
+
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Name          string `json:"name"`
+		Region        string `json:"region"`
+		Host          string `json:"host"`
+		Port          int    `json:"port"`
+		Protocol      string `json:"protocol"`
+		IPv6Primary   *bool  `json:"ipv6_primary"`
+		SharedIPv4    *bool  `json:"shared_ipv4"`
+		Pinned        *bool  `json:"pinned"`
+		AgentEndpoint string `json:"agent_endpoint"`
+		AgentToken    string `json:"agent_token"`
+		Notes         string `json:"notes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, 400, "bad_request", err.Error())
+		return
+	}
+	if s.demo != nil {
+		patch := model.NodeRecord{
+			Name: req.Name, Region: req.Region, Host: req.Host, Port: req.Port,
+			Protocol: req.Protocol, AgentEndpoint: req.AgentEndpoint, Notes: req.Notes,
+			HasAgentToken: req.AgentToken != "",
+		}
+		if req.IPv6Primary != nil {
+			patch.IPv6Primary = *req.IPv6Primary
+		}
+		if req.SharedIPv4 != nil {
+			patch.SharedIPv4 = *req.SharedIPv4
+		}
+		if req.Pinned != nil {
+			patch.Pinned = *req.Pinned
+		}
+		updated, ok := s.demo.UpdateNode(id, patch)
+		if !ok {
+			writeErr(w, 404, "not_found", "node not found")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"node": updated})
+		return
+	}
+	existing, found, err := s.st.GetNode(id)
+	if err != nil || !found {
+		writeErr(w, 404, "not_found", "node not found")
+		return
+	}
+	if req.Name != "" {
+		existing.Name = req.Name
+	}
+	if req.Region != "" {
+		existing.Region = req.Region
+	}
+	if req.Host != "" {
+		existing.Host = req.Host
+	}
+	if req.Port > 0 {
+		existing.Port = req.Port
+	}
+	if req.Protocol != "" {
+		existing.Protocol = req.Protocol
+	}
+	if req.IPv6Primary != nil {
+		existing.IPv6Primary = *req.IPv6Primary
+	}
+	if req.SharedIPv4 != nil {
+		existing.SharedIPv4 = *req.SharedIPv4
+	}
+	if req.Pinned != nil {
+		existing.Pinned = *req.Pinned
+	}
+	if req.AgentEndpoint != "" {
+		existing.AgentEndpoint = req.AgentEndpoint
+	}
+	if req.Notes != "" {
+		existing.Notes = req.Notes
+	}
+	tokHash := ""
+	if req.AgentToken != "" {
+		tokHash = auth.HashToken(req.AgentToken)
+		existing.HasAgentToken = true
+	}
+	if err := s.st.UpsertNode(existing, tokHash, req.AgentToken); err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	_, _ = s.st.AppendEvent(model.TimelineEvent{
+		Category: "system", Severity: "info", Actor: p.Username, NodeID: id,
+		Title: "Updated remote node " + existing.Name, Summary: fmt.Sprintf("%s:%d (%s)", existing.Host, existing.Port, existing.Region), Source: "api",
+	})
+	writeJSON(w, 200, map[string]any{"node": existing})
 }
 
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
@@ -948,22 +1080,26 @@ func (s *Server) handleActivateNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "node not found")
 		return
 	}
-	y := s.tel.Yamabiko()
-	if y == nil || !y.Configured() {
+	proto := s.tel.Protocol()
+	if proto == nil {
+		writeErr(w, 409, "adapter_unbound", "No protocol adapter control plane is configured; cannot execute live exit switch")
+		return
+	}
+	if y, ok := proto.(*protocol.YamabikoAdapter); ok && !y.Configured() {
 		writeErr(w, 409, "adapter_unbound", "Yamabiko control socket is not configured; cannot execute live exit switch")
 		return
 	}
-	verifiedActive, oldNote, swErr := y.SwitchExit(r.Context(), target.Name)
+	verifiedActive, oldNote, swErr := proto.SwitchExit(r.Context(), target.Name)
 	dec := model.FailoverDecision{
 		ID: failover.NewDecisionID(), CreatedAt: time.Now().UTC(), TriggerType: "manual",
 		ToNodeID: target.ID, ToNodeName: target.Name,
-		Reason:          fmt.Sprintf("Operator %s requested exit switch to %s", p.Username, target.Name),
+		Reason:          fmt.Sprintf("Operator %s requested exit switch to %s via %s", p.Username, target.Name, proto.Name()),
 		NewConnVerified: swErr == nil && verifiedActive == target.Name,
 		OldConnNote:     oldNote,
 		Outcome:         map[bool]string{true: "failed", false: "switched"}[swErr != nil],
 	}
 	if swErr != nil {
-		dec.RecommendedAction = "Inspect Yamabiko control socket and target reachability: " + config.RedactError(swErr)
+		dec.RecommendedAction = "Inspect protocol control plane and target reachability: " + config.RedactError(swErr)
 		_ = s.st.InsertFailoverDecision(dec)
 		writeErr(w, 502, "switch_failed", swErr.Error())
 		return
@@ -975,20 +1111,50 @@ func (s *Server) handleActivateNode(w http.ResponseWriter, r *http.Request) {
 	_ = s.st.InsertFailoverDecision(dec)
 	_, _ = s.st.AppendEvent(model.TimelineEvent{
 		Category: "failover", Severity: "info", Actor: p.Username, NodeID: target.ID,
-		Title: "Active exit switched to " + target.Name, Summary: oldNote, Source: "yamabiko-control",
+		Title: "Active exit switched to " + target.Name, Summary: oldNote, Source: proto.Name() + "-control",
 	})
 	writeJSON(w, 200, map[string]any{"decision": dec})
 }
 
 func (s *Server) handleImportYamabiko(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TOMLContent string `json:"toml_content"`
+		Format      string `json:"format"`       // yamabiko | wireguard | mihomo | sing-box
+		Content     string `json:"content"`      // generic payload
+		TOMLContent string `json:"toml_content"` // backward-compatible field
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.TOMLContent) == "" {
-		writeErr(w, 400, "bad_request", "toml_content is required")
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, 400, "bad_request", err.Error())
 		return
 	}
-	parsed, err := protocol.ParseYamabikoTOML(req.TOMLContent)
+	raw := req.Content
+	if strings.TrimSpace(raw) == "" {
+		raw = req.TOMLContent
+	}
+	if strings.TrimSpace(raw) == "" {
+		writeErr(w, 400, "bad_request", "content (or toml_content) is required")
+		return
+	}
+	fmtName := strings.ToLower(strings.TrimSpace(req.Format))
+	if fmtName == "" {
+		fmtName = "yamabiko"
+	}
+	var (
+		parsed []adapter.ParsedNodeConfig
+		err    error
+	)
+	switch fmtName {
+	case "yamabiko", "yamabiko-tsubasa":
+		parsed, err = protocol.ParseYamabikoTOML(raw)
+	case "wireguard", "wg":
+		parsed, err = protocol.ParseWGConfig(raw)
+	case "mihomo", "clash":
+		parsed, err = protocol.ParseMihomoYAML(raw)
+	case "sing-box", "singbox":
+		parsed, err = protocol.ParseSingBoxJSON(raw)
+	default:
+		writeErr(w, 400, "unsupported_format", "format must be yamabiko, wireguard, mihomo, or sing-box")
+		return
+	}
 	if err != nil {
 		writeErr(w, 400, "parse_error", config.RedactError(err))
 		return
@@ -1011,7 +1177,7 @@ func (s *Server) handleImportYamabiko(w http.ResponseWriter, r *http.Request) {
 			imported = append(imported, n)
 		}
 	}
-	writeJSON(w, 201, map[string]any{"imported_count": len(imported), "nodes": imported})
+	writeJSON(w, 201, map[string]any{"format": fmtName, "imported_count": len(imported), "nodes": imported})
 }
 
 func (s *Server) handlePairingToken(w http.ResponseWriter, r *http.Request) {
@@ -1157,7 +1323,16 @@ func (s *Server) handleRunSpeedtest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
+	testKey := "active"
+	s.mu.Lock()
+	s.runningTests[testKey] = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.runningTests, testKey)
+		s.mu.Unlock()
+	}()
 	res := diagnostics.RunLocalThroughputBenchmark(ctx, req.Mode, "Local Host Loopback")
 	_ = s.st.UpsertSpeedtest(res)
 	writeJSON(w, 200, map[string]any{"result": res})
@@ -1167,6 +1342,10 @@ func (s *Server) handleCancelSpeedtest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mu.Lock()
 	cancel, ok := s.runningTests[id]
+	if !ok {
+		cancel, ok = s.runningTests["active"]
+		id = "active"
+	}
 	if ok {
 		cancel()
 		delete(s.runningTests, id)
@@ -1262,10 +1441,32 @@ func (s *Server) handleDiscardPolicies(w http.ResponseWriter, _ *http.Request) {
 
 // --- Events / Timeline / Audit ---
 
+func parseSinceParam(raw string) time.Time {
+	now := time.Now().UTC()
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1h":
+		return now.Add(-time.Hour)
+	case "24h":
+		return now.Add(-24 * time.Hour)
+	case "7d":
+		return now.AddDate(0, 0, -7)
+	case "30d":
+		return now.AddDate(0, 0, -30)
+	case "":
+		return time.Time{}
+	default:
+		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			return t.UTC()
+		}
+		return time.Time{}
+	}
+}
+
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	since := parseSinceParam(q.Get("since"))
 	if s.demo != nil {
-		evts := s.demo.Events(q.Get("category"), q.Get("severity"), q.Get("device"), q.Get("node"), q.Get("q"))
+		evts := s.demo.Events(q.Get("category"), q.Get("severity"), q.Get("device"), q.Get("node"), q.Get("q"), since)
 		writeJSON(w, 200, map[string]any{"events": evts, "total": len(evts), "demo_mode": true})
 		return
 	}
@@ -1274,7 +1475,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	evts, total, err := s.st.ListEvents(store.EventFilter{
 		Category: q.Get("category"), Severity: q.Get("severity"),
 		DeviceMAC: q.Get("device"), NodeID: q.Get("node"), Search: q.Get("q"),
-		Limit: limit, Offset: offset,
+		From: since, Limit: limit, Offset: offset,
 	})
 	if err != nil {
 		writeErr(w, 500, "db_error", err.Error())
@@ -1299,12 +1500,18 @@ func (s *Server) handleAckEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportEvents(w http.ResponseWriter, r *http.Request) {
-	format := r.URL.Query().Get("format")
+	q := r.URL.Query()
+	format := q.Get("format")
+	since := parseSinceParam(q.Get("since"))
 	var evts []model.TimelineEvent
 	if s.demo != nil {
-		evts = s.demo.Events("", "", "", "", "")
+		evts = s.demo.Events(q.Get("category"), q.Get("severity"), q.Get("device"), q.Get("node"), q.Get("q"), since)
 	} else {
-		evts, _, _ = s.st.ListEvents(store.EventFilter{Limit: 500})
+		evts, _, _ = s.st.ListEvents(store.EventFilter{
+			Category: q.Get("category"), Severity: q.Get("severity"),
+			DeviceMAC: q.Get("device"), NodeID: q.Get("node"), Search: q.Get("q"),
+			From: since, Limit: 500,
+		})
 	}
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -1336,10 +1543,19 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	cached := s.cachedUpdates
 	s.mu.Unlock()
 	if len(cached) == 0 {
+		tVer := ""
+		if nodes, err := s.st.ListNodes(); err == nil {
+			for _, n := range nodes {
+				if n.Version != "" {
+					tVer = n.Version
+					break
+				}
+			}
+		}
 		cached = []model.ComponentUpdateInfo{
 			{Component: "linklab", Repo: updater.ComponentRepo("linklab"), CurrentVersion: AppVersion, LatestVersion: AppVersion, ProtocolGenOK: true, AutoInstall: false},
 			{Component: "yamabiko", Repo: updater.ComponentRepo("yamabiko"), CurrentVersion: s.tel.ProtocolStatus().Version, ProtocolGenOK: true, AutoInstall: false},
-			{Component: "tsubasa", Repo: updater.ComponentRepo("tsubasa"), CurrentVersion: "", ProtocolGenOK: true, AutoInstall: false},
+			{Component: "tsubasa", Repo: updater.ComponentRepo("tsubasa"), CurrentVersion: tVer, ProtocolGenOK: true, AutoInstall: false},
 		}
 	}
 	writeJSON(w, 200, map[string]any{"components": cached, "auto_install": false})
@@ -1509,6 +1725,10 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.demo != nil {
+		if !s.demo.RestoreBackup(id, p.Username) {
+			writeErr(w, 404, "not_found", "backup not found")
+			return
+		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -1539,15 +1759,27 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	retention := s.cfg.RetentionDays
+	var savedRetention int
+	if found, _ := s.st.GetSetting("retention_days", &savedRetention); found && savedRetention > 0 {
+		retention = savedRetention
+	}
+	protoAdapter := "unbound"
+	if s.demo != nil {
+		protoAdapter = "yamabiko-tsubasa (demo)"
+	} else if s.tel.Protocol() != nil {
+		protoAdapter = s.tel.Protocol().Name()
+	}
 	writeJSON(w, 200, map[string]any{
-		"version":               AppVersion,
-		"demo_mode":             s.cfg.Demo,
-		"listen":                s.cfg.Listen,
-		"tls_enabled":           s.cfg.TLSEnabled(),
-		"allow_public_bind":     s.cfg.AllowPublicBind,
-		"retention_days":        s.cfg.RetentionDays,
-		"yamabiko_configured":   s.cfg.YamabikoSocket != "",
-		"auto_install_updates":  false,
+		"version":              AppVersion,
+		"demo_mode":            s.cfg.Demo,
+		"listen":               s.cfg.Listen,
+		"tls_enabled":          s.cfg.TLSEnabled(),
+		"allow_public_bind":    s.cfg.AllowPublicBind,
+		"retention_days":       retention,
+		"protocol_adapter":     protoAdapter,
+		"yamabiko_configured":  s.cfg.YamabikoSocket != "",
+		"auto_install_updates": false,
 	})
 }
 
@@ -1556,6 +1788,16 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, 400, "bad_request", err.Error())
 		return
+	}
+	if rdRaw, ok := req["retention_days"]; ok {
+		if rdFloat, ok := rdRaw.(float64); ok {
+			rd := int(rdFloat)
+			if rd < 1 || rd > 3650 {
+				writeErr(w, 400, "invalid_input", "retention_days must be between 1 and 3650")
+				return
+			}
+			_ = s.st.SetSetting("retention_days", rd)
+		}
 	}
 	_ = s.st.SetSetting("ui_settings", req)
 	writeJSON(w, 200, map[string]bool{"ok": true})
