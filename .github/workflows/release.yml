@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run tests
+        run: |
+          go test -race ./...
+          cd web && pnpm install --frozen-lockfile && pnpm run test && pnpm run typecheck
+      - name: Package linux/amd64 and linux/arm64 tarballs
+        run: make VERSION="${GITHUB_REF_NAME#v}" package
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/linklab-*.tar.gz
+            dist/SHA256SUMS

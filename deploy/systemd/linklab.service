@@ -1,0 +1,20 @@
+[Unit]
+Description=LinkLab Self-Hosted Network & Infrastructure Console
+Documentation=https://github.com/tony-wang1990/LinkLab
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/linklab serve --config /etc/linklab/linklab.yaml
+Restart=on-failure
+RestartSec=5s
+WorkingDirectory=/var/lib/linklab
+StateDirectory=linklab
+# Minimal privileges: add CAP_NET_ADMIN only if enabling isolated nftables device controls
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

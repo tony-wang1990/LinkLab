@@ -1,0 +1,153 @@
+/* ==========================================================================
+   LinkLab Design System — Porcelain Light & Obsidian Graphite
+   Zero external font fetches · Strict tabular numerals · Zero decorative clutter
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --ll-bg: #f6f7f9;
+  --ll-surface: #ffffff;
+  --ll-surface-2: #f1f3f6;
+  --ll-surface-3: #e8ecf1;
+  --ll-hover: #f2f4f8;
+  --ll-selected: #edf4ff;
+
+  --ll-hairline: rgba(15, 23, 42, 0.08);
+  --ll-border: #e1e5ec;
+  --ll-border-strong: #cdd4df;
+
+  --ll-ink: #12151a;
+  --ll-ink-2: #4a5260;
+  --ll-ink-3: #687180;
+  --ll-ink-off: #8c95a3;
+
+  --ll-blue: #0066ff;
+  --ll-blue-hover: #0054d1;
+  --ll-blue-soft: rgba(0, 102, 255, 0.1);
+
+  --ll-green: #159a4b;
+  --ll-green-soft: rgba(21, 154, 75, 0.11);
+
+  --ll-amber: #c97206;
+  --ll-amber-soft: rgba(201, 114, 6, 0.11);
+
+  --ll-red: #d92626;
+  --ll-red-soft: rgba(217, 38, 38, 0.1);
+
+  /* Network Rate Semantics */
+  --ll-up: #0066ff;
+  --ll-down: #159a4b;
+  --ll-port-25g: #0066ff;
+  --ll-port-1g: #159a4b;
+
+  /* Elevation */
+  --ll-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ll-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --ll-shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.18), 0 2px 10px rgba(15, 23, 42, 0.06);
+  --ll-backdrop: rgba(15, 23, 42, 0.34);
+
+  /* Geometry */
+  --ll-r-xs: 6px;
+  --ll-r-sm: 8px;
+  --ll-r-md: 12px;
+  --ll-r-lg: 16px;
+  --ll-r-pill: 9999px;
+
+  /* Typography */
+  --ll-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --ll-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --ll-topbar-h: 48px;
+  --ll-sidebar-w: 216px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ll-bg: #0c0e12;
+  --ll-surface: #15181e;
+  --ll-surface-2: #1c2028;
+  --ll-surface-3: #252a34;
+  --ll-hover: #1e232c;
+  --ll-selected: rgba(59, 139, 255, 0.15);
+
+  --ll-hairline: rgba(255, 255, 255, 0.08);
+  --ll-border: #262b35;
+  --ll-border-strong: #353c49;
+
+  --ll-ink: #f1f3f6;
+  --ll-ink-2: #a0a7b4;
+  --ll-ink-3: #767f8e;
+  --ll-ink-off: #545c69;
+
+  --ll-blue: #3b8bff;
+  --ll-blue-hover: #579cff;
+  --ll-blue-soft: rgba(59, 139, 255, 0.16);
+
+  --ll-green: #22c55e;
+  --ll-green-soft: rgba(34, 197, 94, 0.14);
+
+  --ll-amber: #f59e0b;
+  --ll-amber-soft: rgba(245, 158, 11, 0.15);
+
+  --ll-red: #f43f5e;
+  --ll-red-soft: rgba(244, 63, 94, 0.15);
+
+  --ll-up: #3b8bff;
+  --ll-down: #22c55e;
+  --ll-port-25g: #3b8bff;
+  --ll-port-1g: #22c55e;
+
+  --ll-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --ll-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.35);
+  --ll-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.3);
+  --ll-backdrop: rgba(0, 0, 0, 0.6);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--ll-font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ll-ink);
+  background: var(--ll-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--ll-blue);
+  text-decoration: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.mono {
+  font-family: var(--ll-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}

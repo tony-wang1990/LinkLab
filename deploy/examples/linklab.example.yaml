@@ -1,0 +1,25 @@
+# LinkLab example configuration (safe local-first defaults)
+# Copy to /etc/linklab/linklab.yaml and adjust for your environment.
+# NEVER commit real passwords, tokens, or private home network details to public repos.
+
+listen: "127.0.0.1:8420"      # Keep loopback/LAN only; put behind HTTPS reverse proxy
+data_dir: "/var/lib/linklab"
+demo: false
+allow_public_bind: false
+retention_days: 30
+
+# Optional: TLS directly on LinkLab (or terminate TLS in Caddy/Nginx)
+# tls_cert: "/etc/linklab/cert.pem"
+# tls_key: "/etc/linklab/key.pem"
+
+# Optional: Yamabiko local control plane (never required if using another protocol)
+# yamabiko_socket: "unix:/etc/tsubasa/yamabiko.sock"
+# yamabiko_config: "/etc/tsubasa/yamabiko.toml"
+# yamabiko_binary: "/usr/local/bin/yamabiko"
+
+# Optional: Mihomo / sing-box Clash-compatible API
+# mihomo_api_url: "http://127.0.0.1:9090"
+# mihomo_secret: ""
+
+# Ed25519 public key used to verify AFK-in-RL/tsubasa and AFK-in-RL/yamabiko releases
+upstream_pubkey: "7tXwC482GPdghpxmsA3+QikhSb1YNlTJG3cONZZF/pc="

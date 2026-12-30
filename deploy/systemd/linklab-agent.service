@@ -1,0 +1,19 @@
+[Unit]
+Description=LinkLab Remote VPS Agent (least-privilege metrics and verified updates)
+Documentation=https://github.com/tony-wang1990/LinkLab
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/linklab-agent/agent.env
+ExecStart=/usr/local/bin/linklab-agent --listen ${LINKLAB_AGENT_LISTEN} --tsubasa-bin /usr/local/bin/tsubasa-tun --tsubasa-sock /run/tsubasa-tun.sock --service tsubasa-tun
+Restart=on-failure
+RestartSec=5s
+StateDirectory=linklab-agent
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
