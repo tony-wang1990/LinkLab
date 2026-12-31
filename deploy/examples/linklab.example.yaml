@@ -29,3 +29,7 @@ retention_days: 30
 
 # Ed25519 public key used to verify AFK-in-RL/tsubasa and AFK-in-RL/yamabiko releases
 upstream_pubkey: "7tXwC482GPdghpxmsA3+QikhSb1YNlTJG3cONZZF/pc="
+
+# Optional: explicit HTTPS endpoint returning plain-text egress IP for diagnostics
+# (left empty by default so LinkLab makes zero unsolicited outbound requests)
+# egress_check_url: "https://ifconfig.me/ip"

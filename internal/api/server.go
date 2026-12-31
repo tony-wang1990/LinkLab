@@ -29,7 +29,7 @@ import (
 	"github.com/tony-wang1990/LinkLab/internal/updater"
 )
 
-const AppVersion = "0.1.0"
+const AppVersion = "0.2.0"
 
 // Server exposes the full LinkLab HTTP REST API, SSE live stream, and embedded SPA.
 type Server struct {
@@ -45,7 +45,6 @@ type Server struct {
 	updOrch    *updater.Orchestrator
 
 	mu            sync.Mutex
-	lastSwitchAt  time.Time
 	cachedUpdates []model.ComponentUpdateInfo
 	runningTests  map[string]context.CancelFunc
 }
@@ -53,6 +52,7 @@ type Server struct {
 func NewServer(cfg config.Config, st *store.Store, authMgr *auth.Manager, tel *telemetry.Service, hub *telemetry.SSEHub) *Server {
 	var demoProv *demo.Provider
 	if cfg.Demo {
+		authMgr.SetDemoMode(true)
 		demoProv = demo.NewProvider()
 		// Seed explicit demo accounts only in --demo mode.
 		if needs, err := authMgr.NeedsSetup(); err == nil && needs {
@@ -170,13 +170,15 @@ func (s *Server) Handler() http.Handler {
 	// Embedded frontend SPA fallback
 	mux.Handle("/", spaHandler())
 
-	return securityHeaders(mux)
+	return securityHeaders(s.cfg.Demo, mux)
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+func securityHeaders(demo bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		if !demo {
+			w.Header().Set("X-Frame-Options", "DENY")
+		}
 		w.Header().Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
@@ -468,7 +470,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 		if d.Online {
 			online++
 		}
-		if d.Control.Paused || d.Control.DownLimitMbps > 0 {
+		if d.Control.Paused || d.Control.DownLimitMbps > 0 || d.Control.UpLimitMbps > 0 || d.Control.DailyQuotaMB > 0 {
 			controlled++
 		}
 	}
@@ -774,6 +776,15 @@ func (s *Server) handleDeviceControl(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.DownLimitMbps > 0 || req.UpLimitMbps > 0 {
+		if ci, ok := caps.Capabilities[model.CapDeviceRateLimit]; !ok || !ci.Supported {
+			ctrl.EnforcedState = "unsupported"
+			ctrl.EnforcedReason = ci.Reason
+			_ = s.st.UpsertDeviceControl(ctrl)
+			writeErr(w, 409, "capability_unsupported", ci.Reason)
+			return
+		}
+	}
 	// Protect gateway/AP MACs from lockout
 	var protectMACs []string
 	for _, ifc := range caps.DetectedInterfaces {
@@ -785,6 +796,9 @@ func (s *Server) handleDeviceControl(w http.ResponseWriter, r *http.Request) {
 	ctrl.EnforcedState = enforced
 	ctrl.EnforcedReason = reason
 	_ = s.st.UpsertDeviceControl(ctrl)
+	if err == nil {
+		s.tel.RecordEnforcedPause(mac, ctrl.Paused)
+	}
 	_, _ = s.st.AppendEvent(model.TimelineEvent{
 		Category: "policy", Severity: map[bool]string{true: "error", false: "info"}[err != nil],
 		Actor: p.Username, DeviceMAC: mac, Title: "Device control updated",
@@ -1105,9 +1119,7 @@ func (s *Server) handleActivateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.st.SetActiveNode(target.ID)
-	s.mu.Lock()
-	s.lastSwitchAt = time.Now().UTC()
-	s.mu.Unlock()
+	s.tel.SetLastSwitchAt(time.Now().UTC())
 	_ = s.st.InsertFailoverDecision(dec)
 	_, _ = s.st.AppendEvent(model.TimelineEvent{
 		Category: "failover", Severity: "info", Actor: p.Username, NodeID: target.ID,
@@ -1216,10 +1228,7 @@ func (s *Server) handleGetFailover(w http.ResponseWriter, _ *http.Request) {
 	}
 	cfg := s.failoverConfig()
 	views, _ := s.tel.BuildNodeViews()
-	s.mu.Lock()
-	ls := s.lastSwitchAt
-	s.mu.Unlock()
-	ev := failover.Evaluate(cfg, views, ls, time.Now().UTC())
+	ev := failover.Evaluate(cfg, views, s.tel.LastSwitchAt(), time.Now().UTC())
 	decs, _ := s.st.ListFailoverDecisions(50)
 	writeJSON(w, 200, map[string]any{"config": cfg, "evaluation": ev, "decisions": decs})
 }
@@ -1257,10 +1266,7 @@ func (s *Server) handleEvaluateFailover(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	views, _ := s.tel.BuildNodeViews()
-	s.mu.Lock()
-	ls := s.lastSwitchAt
-	s.mu.Unlock()
-	writeJSON(w, 200, failover.Evaluate(s.failoverConfig(), views, ls, time.Now().UTC()))
+	writeJSON(w, 200, failover.Evaluate(s.failoverConfig(), views, s.tel.LastSwitchAt(), time.Now().UTC()))
 }
 
 func (s *Server) handleListDecisions(w http.ResponseWriter, _ *http.Request) {
@@ -1292,7 +1298,7 @@ func (s *Server) handleRunDiagnostics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ps := s.tel.ProtocolStatus()
-	report := diagnostics.RunHostDiagnostics(r.Context(), s.tel.Capabilities(), ps.Active, ps.Reachable)
+	report := diagnostics.RunHostDiagnosticsWithEgress(r.Context(), s.tel.Capabilities(), ps.Active, ps.Reachable, s.cfg.EgressCheckURL)
 	writeJSON(w, 200, report)
 }
 

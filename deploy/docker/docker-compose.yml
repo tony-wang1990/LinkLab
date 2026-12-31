@@ -8,6 +8,7 @@ services:
     # Host loopback default for safety. Put behind Caddy/Nginx HTTPS for LAN access.
     ports:
       - "127.0.0.1:8420:8420"
+    command: ["--listen", "0.0.0.0:8420", "--allow-public-bind"]
     volumes:
       - linklab-data:/data
     # Pass --demo only when evaluating simulated demo data:

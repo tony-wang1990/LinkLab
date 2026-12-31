@@ -5,14 +5,22 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/tony-wang1990/LinkLab/internal/model"
 )
 
-// RunHostDiagnostics executes real local read-only network diagnostics (DNS, IPv4/IPv6 stack, TCP dial).
+// RunHostDiagnostics executes real local read-only network diagnostics (DNS, IPv4/IPv6 stack, protocol control).
 func RunHostDiagnostics(ctx context.Context, caps model.CapabilityMatrix, activeExitName string, protocolReachable bool) model.DiagnosticReport {
+	return RunHostDiagnosticsWithEgress(ctx, caps, activeExitName, protocolReachable, "")
+}
+
+// RunHostDiagnosticsWithEgress adds an optional 3s outbound egress-IP verification check when egressCheckURL is explicitly configured.
+func RunHostDiagnosticsWithEgress(ctx context.Context, caps model.CapabilityMatrix, activeExitName string, protocolReachable bool, egressCheckURL string) model.DiagnosticReport {
 	now := time.Now().UTC()
 	checks := []model.DiagnosticCheck{}
 	overall := "pass"
@@ -90,10 +98,58 @@ func RunHostDiagnostics(ctx context.Context, caps model.CapabilityMatrix, active
 		checks = append(checks, model.DiagnosticCheck{
 			Key: "protocol_exit", Label: "Tunnel Protocol Control", Status: "warn",
 			Summary:    "No active tunnel client control socket reachable",
-			Suggestion: "Configure yamabiko_socket in linklab.yaml or verify service status",
+			Suggestion: "Configure yamabiko_socket / mihomo_api_url in linklab.yaml or verify service status",
 			Source:     "protocol-adapter",
 		})
 		mark("warn")
+	}
+
+	// 5. Optional explicit egress IP probe (never runs unless egress_check_url is set)
+	if u := strings.TrimSpace(egressCheckURL); u != "" {
+		eCtx, eCancel := context.WithTimeout(ctx, 3*time.Second)
+		req, rErr := http.NewRequestWithContext(eCtx, http.MethodGet, u, nil)
+		t1 := time.Now()
+		var resp *http.Response
+		if rErr == nil {
+			resp, rErr = (&http.Client{Timeout: 3 * time.Second}).Do(req)
+		}
+		eLat := float64(time.Since(t1).Microseconds()) / 1000.0
+		if rErr == nil && resp != nil && resp.StatusCode == http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+			_ = resp.Body.Close()
+			ipStr := strings.TrimSpace(string(body))
+			if parsed := net.ParseIP(ipStr); parsed != nil {
+				checks = append(checks, model.DiagnosticCheck{
+					Key: "egress_ip", Label: "Verified Egress IP", Status: "pass",
+					Summary: fmt.Sprintf("Observed egress %s in %.1f ms", parsed.String(), eLat), LatencyMs: &eLat,
+					Source: u,
+				})
+			} else {
+				checks = append(checks, model.DiagnosticCheck{
+					Key: "egress_ip", Label: "Verified Egress IP", Status: "warn",
+					Summary: "Egress check returned non-IP payload", Suggestion: "Use a plain-text IP echo endpoint",
+					Source: u,
+				})
+				mark("warn")
+			}
+		} else {
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			errText := "HTTP error"
+			if rErr != nil {
+				errText = rErr.Error()
+			} else if resp != nil {
+				errText = fmt.Sprintf("HTTP %d", resp.StatusCode)
+			}
+			checks = append(checks, model.DiagnosticCheck{
+				Key: "egress_ip", Label: "Verified Egress IP", Status: "warn",
+				Summary: "Egress check failed: " + errText, Suggestion: "Verify outbound connectivity or egress_check_url",
+				Source: u,
+			})
+			mark("warn")
+		}
+		eCancel()
 	}
 
 	return model.DiagnosticReport{

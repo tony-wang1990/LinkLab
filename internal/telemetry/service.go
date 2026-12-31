@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/tony-wang1990/LinkLab/internal/adapter/remote"
 	"github.com/tony-wang1990/LinkLab/internal/capability"
 	"github.com/tony-wang1990/LinkLab/internal/config"
+	"github.com/tony-wang1990/LinkLab/internal/failover"
 	"github.com/tony-wang1990/LinkLab/internal/model"
 	"github.com/tony-wang1990/LinkLab/internal/store"
 )
@@ -66,6 +69,12 @@ func (h *SSEHub) Broadcast(event string, payload any) {
 	}
 }
 
+type devRateSample struct {
+	rx uint64
+	tx uint64
+	at time.Time
+}
+
 // Service manages genuine production telemetry collection, SQLite storage, and SSE publishing.
 // It NEVER synthesizes fake/simulated values.
 type Service struct {
@@ -77,19 +86,23 @@ type Service struct {
 	agentCli *remote.AgentClient
 	hub      *SSEHub
 
-	mu          sync.RWMutex
-	caps        model.CapabilityMatrix
-	snap        model.GatewaySnapshot
-	protoStatus adapter.ProtocolStatus
-	nodeProbes  map[string]adapter.ProtocolNodeProbe
-	nodeServer  map[string]adapter.RemoteServerMetrics
-	aps         []model.AccessPointInfo
-	stations    map[string]adapter.WirelessStation // keyed by lower(mac)
-	prevAPByMAC map[string]string
-	prevOnline  map[string]bool
-	failStreak  map[string]int
-	todayPeakRx float64
-	todayPeakTx float64
+	mu              sync.RWMutex
+	caps            model.CapabilityMatrix
+	snap            model.GatewaySnapshot
+	protoStatus     adapter.ProtocolStatus
+	nodeProbes      map[string]adapter.ProtocolNodeProbe
+	nodeServer      map[string]adapter.RemoteServerMetrics
+	aps             []model.AccessPointInfo
+	stations        map[string]adapter.WirelessStation // keyed by lower(mac)
+	prevAPByMAC     map[string]string
+	prevOnline      map[string]bool
+	failStreak      map[string]int
+	enforcedPause   map[string]bool
+	prevDevCounters map[string]devRateSample
+	devLiveRate     map[string][2]float64
+	lastSwitchAt    time.Time
+	todayPeakRx     float64
+	todayPeakTx     float64
 }
 
 func NewService(cfg config.Config, st *store.Store, hub *SSEHub) *Service {
@@ -125,19 +138,22 @@ func NewService(cfg config.Config, st *store.Store, hub *SSEHub) *Service {
 		}
 	}
 	s := &Service{
-		cfg:         cfg,
-		st:          st,
-		gw:          gateway.NewLinuxGateway(),
-		yamabiko:    y,
-		proto:       proto,
-		agentCli:    remote.NewAgentClient(),
-		hub:         hub,
-		nodeProbes:  map[string]adapter.ProtocolNodeProbe{},
-		nodeServer:  map[string]adapter.RemoteServerMetrics{},
-		stations:    map[string]adapter.WirelessStation{},
-		prevAPByMAC: map[string]string{},
-		prevOnline:  map[string]bool{},
-		failStreak:  map[string]int{},
+		cfg:             cfg,
+		st:              st,
+		gw:              gateway.NewLinuxGateway(),
+		yamabiko:        y,
+		proto:           proto,
+		agentCli:        remote.NewAgentClient(),
+		hub:             hub,
+		nodeProbes:      map[string]adapter.ProtocolNodeProbe{},
+		nodeServer:      map[string]adapter.RemoteServerMetrics{},
+		stations:        map[string]adapter.WirelessStation{},
+		prevAPByMAC:     map[string]string{},
+		prevOnline:      map[string]bool{},
+		failStreak:      map[string]int{},
+		enforcedPause:   map[string]bool{},
+		prevDevCounters: map[string]devRateSample{},
+		devLiveRate:     map[string][2]float64{},
 	}
 	s.refreshCaps()
 	return s
@@ -145,7 +161,30 @@ func NewService(cfg config.Config, st *store.Store, hub *SSEHub) *Service {
 
 func (s *Service) Gateway() *gateway.LinuxGateway       { return s.gw }
 func (s *Service) Yamabiko() *protocol.YamabikoAdapter { return s.yamabiko }
-func (s *Service) Protocol() adapter.ProtocolAdapter   { return s.proto }
+
+func (s *Service) Protocol() adapter.ProtocolAdapter {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.proto
+}
+
+func (s *Service) SetProtocol(p adapter.ProtocolAdapter) {
+	s.mu.Lock()
+	s.proto = p
+	s.mu.Unlock()
+}
+
+func (s *Service) LastSwitchAt() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastSwitchAt
+}
+
+func (s *Service) SetLastSwitchAt(t time.Time) {
+	s.mu.Lock()
+	s.lastSwitchAt = t.UTC()
+	s.mu.Unlock()
+}
 
 func (s *Service) refreshCaps() model.CapabilityMatrix {
 	aps, _ := s.st.ListAPConfigs()
@@ -180,20 +219,34 @@ func (s *Service) Capabilities() model.CapabilityMatrix {
 
 func (s *Service) CollectOnce(ctx context.Context) {
 	caps := s.refreshCaps()
+	now := time.Now().UTC()
 	snap, err := s.gw.CollectSnapshot(ctx, caps)
 	if err == nil {
+		s.mu.Lock()
 		if snap.WANRxBps.Value != nil && *snap.WANRxBps.Value > s.todayPeakRx {
 			s.todayPeakRx = *snap.WANRxBps.Value
 		}
 		if snap.WANTxBps.Value != nil && *snap.WANTxBps.Value > s.todayPeakTx {
 			s.todayPeakTx = *snap.WANTxBps.Value
 		}
-		s.mu.Lock()
 		s.snap = snap
 		s.mu.Unlock()
 
+		var wanRxBytes, wanTxBytes uint64
+		hasWANCounters := false
+		for _, ifc := range snap.Interfaces {
+			if ifc.Role == "wan" {
+				wanRxBytes += ifc.RxBytes
+				wanTxBytes += ifc.TxBytes
+				hasWANCounters = true
+			}
+		}
+		if hasWANCounters {
+			_ = s.st.RecordGatewayTrafficCounter(wanTxBytes, wanRxBytes, now)
+		}
+
 		pt := model.ThroughputPoint{
-			Timestamp:   time.Now().UTC(),
+			Timestamp:   now,
 			CPUPct:      snap.CPUPercent.Value,
 			TempC:       snap.TempC.Value,
 			ActiveConns: snap.ActiveConnections.Value,
@@ -218,12 +271,16 @@ func (s *Service) CollectOnce(ctx context.Context) {
 
 	// Devices from kernel neigh / DHCP
 	if devs, err := s.gw.CollectDevices(ctx); err == nil {
-		now := time.Now().UTC()
 		s.mu.RLock()
-		stations := s.stations
+		stations := make(map[string]adapter.WirelessStation, len(s.stations))
+		for k, v := range s.stations {
+			stations[k] = v
+		}
 		s.mu.RUnlock()
+		var macs []string
 		for _, d := range devs {
 			mac := strings.ToLower(d.MAC)
+			macs = append(macs, mac)
 			online := d.State == "REACHABLE" || d.State == "DELAY" || d.State == "STALE" || d.State == "PERMANENT" || d.State == "LEASE"
 			connType, apName, ssid := "unknown", "", ""
 			var rssi *int
@@ -258,6 +315,34 @@ func (s *Service) CollectOnce(ctx context.Context) {
 			}
 			s.prevOnline[mac] = online
 		}
+
+		// Per-device nftables byte-counter accounting (only when CAP_NET_ADMIN / root is active).
+		if caps.CanManageNet && len(macs) > 0 {
+			_ = s.gw.SyncDeviceAccounting(ctx, macs)
+			if counters, ok := s.gw.CollectDeviceCounters(ctx); ok {
+				s.mu.Lock()
+				for mac, c := range counters {
+					if prev, had := s.prevDevCounters[mac]; had {
+						dt := now.Sub(prev.at).Seconds()
+						if dt >= 0.2 {
+							var rxBps, txBps float64
+							if c.RxBytes >= prev.rx {
+								rxBps = float64(c.RxBytes-prev.rx) * 8 / dt
+							}
+							if c.TxBytes >= prev.tx {
+								txBps = float64(c.TxBytes-prev.tx) * 8 / dt
+							}
+							s.devLiveRate[mac] = [2]float64{rxBps, txBps}
+						}
+					}
+					s.prevDevCounters[mac] = devRateSample{rx: c.RxBytes, tx: c.TxBytes, at: now}
+				}
+				s.mu.Unlock()
+				for mac, c := range counters {
+					_ = s.st.RecordDeviceTrafficCounter(mac, c.RxBytes, c.TxBytes, now)
+				}
+			}
+		}
 	}
 
 	s.hub.Broadcast("tick", map[string]any{
@@ -271,20 +356,22 @@ func (s *Service) CollectOnce(ctx context.Context) {
 
 func (s *Service) CollectExternalOnce(ctx context.Context) {
 	now := time.Now().UTC()
+	nodes, _ := s.st.ListNodes()
+	probedNodeIDs := map[string]bool{}
 
 	// 1. Local protocol adapter control plane (Yamabiko, Mihomo, sing-box, or WireGuard)
-	if s.proto != nil {
+	proto := s.Protocol()
+	if proto != nil {
 		shouldPoll := true
-		if y, ok := s.proto.(*protocol.YamabikoAdapter); ok && !y.Configured() {
+		if y, ok := proto.(*protocol.YamabikoAdapter); ok && !y.Configured() {
 			shouldPoll = false
 		}
 		if shouldPoll {
-			if st, err := s.proto.Status(ctx); err == nil {
+			if st, err := proto.Status(ctx); err == nil {
 				s.mu.Lock()
 				s.protoStatus = st
 				s.mu.Unlock()
 				if st.Active != "" {
-					nodes, _ := s.st.ListNodes()
 					for _, n := range nodes {
 						if n.Name == st.Active || n.ID == st.Active {
 							_ = s.st.RecordNodeTrafficCounter(n.ID, "gateway_tunnel", st.BytesUp, st.BytesDown, now)
@@ -298,27 +385,47 @@ func (s *Service) CollectExternalOnce(ctx context.Context) {
 					}
 				}
 			} else {
-				src := s.proto.Name()
-				if y, ok := s.proto.(*protocol.YamabikoAdapter); ok {
+				src := proto.Name()
+				if y, ok := proto.(*protocol.YamabikoAdapter); ok {
 					src = y.ControlAddr
 				}
 				s.mu.Lock()
-				s.protoStatus = adapter.ProtocolStatus{Adapter: s.proto.Name(), Reachable: false, Error: config.RedactError(err), Source: src, At: now}
+				s.protoStatus = adapter.ProtocolStatus{Adapter: proto.Name(), Reachable: false, Error: config.RedactError(err), Source: src, At: now}
 				s.mu.Unlock()
 			}
 
-			if probes, err := s.proto.ProbeNodes(ctx); err == nil {
-				s.mu.Lock()
+			if probes, err := proto.ProbeNodes(ctx); err == nil {
 				for _, p := range probes {
+					s.mu.Lock()
 					s.nodeProbes[p.Name] = p
+					s.mu.Unlock()
+					for _, n := range nodes {
+						if n.Name == p.Name || n.ID == p.Name {
+							probedNodeIDs[n.ID] = true
+							s.mu.Lock()
+							if p.OK {
+								s.failStreak[n.ID] = 0
+							} else {
+								s.failStreak[n.ID]++
+							}
+							s.mu.Unlock()
+							okVal := p.OK
+							var rttPtr *float64
+							if p.OK {
+								v := float64(p.RTTMs)
+								rttPtr = &v
+							}
+							_ = s.st.InsertNodeSample(n.ID, "probe", model.NodeHistoryPoint{
+								SampledAt: p.At, SourceKind: "probe", RTTMs: rttPtr, Reachable: &okVal,
+							}, "", "", "")
+						}
+					}
 				}
-				s.mu.Unlock()
 			}
 		}
 	}
 
 	// 2. Remote VPS nodes paired with linklab-agent
-	nodes, _ := s.st.ListNodes()
 	for _, n := range nodes {
 		if !n.Enabled || n.AgentEndpoint == "" {
 			continue
@@ -326,16 +433,12 @@ func (s *Service) CollectExternalOnce(ctx context.Context) {
 		tok, _ := s.st.GetNodeAgentToken(n.ID)
 		m, err := s.agentCli.CollectMetrics(ctx, n, tok)
 		if err != nil {
-			s.mu.Lock()
-			s.failStreak[n.ID]++
-			s.mu.Unlock()
 			reach := false
-			_ = s.st.InsertNodeSample(n.ID, "probe", model.NodeHistoryPoint{SampledAt: now, SourceKind: "probe", Reachable: &reach}, "", "", "")
+			_ = s.st.InsertNodeSample(n.ID, "server", model.NodeHistoryPoint{SampledAt: now, SourceKind: "server", Reachable: &reach}, "", "", "")
 			continue
 		}
 		s.mu.Lock()
 		s.nodeServer[n.ID] = m
-		s.failStreak[n.ID] = 0
 		s.mu.Unlock()
 
 		// Update dynamic metadata on node record
@@ -361,7 +464,42 @@ func (s *Service) CollectExternalOnce(ctx context.Context) {
 		}, m.IPv4, m.IPv6, "")
 	}
 
-	// 3. Configured AP adapters (read-only)
+	// 3. Lightweight TCP fallback probe for enabled nodes without a protocol probe this tick.
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	for _, n := range nodes {
+		if !n.Enabled || probedNodeIDs[n.ID] || n.Host == "" || n.Port <= 0 {
+			continue
+		}
+		addr := net.JoinHostPort(n.Host, strconv.Itoa(n.Port))
+		t0 := time.Now()
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		rttMs := time.Since(t0).Milliseconds()
+		ok := err == nil
+		if conn != nil {
+			_ = conn.Close()
+		}
+		p := adapter.ProtocolNodeProbe{
+			Name: n.Name, Server: addr, Transport: "tcp", RTTMs: rttMs, OK: ok, Source: "probe:tcp", At: now,
+		}
+		s.mu.Lock()
+		s.nodeProbes[n.Name] = p
+		if ok {
+			s.failStreak[n.ID] = 0
+		} else {
+			s.failStreak[n.ID]++
+		}
+		s.mu.Unlock()
+		var rttPtr *float64
+		if ok {
+			v := float64(rttMs)
+			rttPtr = &v
+		}
+		_ = s.st.InsertNodeSample(n.ID, "probe", model.NodeHistoryPoint{
+			SampledAt: now, SourceKind: "probe", RTTMs: rttPtr, Reachable: &ok,
+		}, "", "", "")
+	}
+
+	// 4. Configured AP adapters (read-only)
 	apCfgs, _ := s.st.ListAPConfigs()
 	var apInfos []model.AccessPointInfo
 	newStations := map[string]adapter.WirelessStation{}
@@ -398,8 +536,10 @@ func (s *Service) StartLoops(ctx context.Context) {
 	go func() {
 		pruneTick := time.NewTicker(10 * time.Minute)
 		extTick := time.NewTicker(15 * time.Second)
+		autoTick := time.NewTicker(30 * time.Second)
 		defer pruneTick.Stop()
 		defer extTick.Stop()
+		defer autoTick.Stop()
 		for {
 			wait := 10 * time.Second
 			if s.hub.ClientCount() > 0 {
@@ -412,6 +552,10 @@ func (s *Service) StartLoops(ctx context.Context) {
 				s.CollectOnce(ctx)
 			case <-extTick.C:
 				s.CollectExternalOnce(ctx)
+			case <-autoTick.C:
+				now := time.Now().UTC()
+				s.ReconcileDeviceControls(ctx, now)
+				_, _ = s.EvaluateAndApplyFailover(ctx, now)
 			case <-pruneTick.C:
 				_ = s.st.PruneOldSamples(s.cfg.RetentionDays)
 			}
@@ -475,11 +619,23 @@ func (s *Service) BuildNodeViews() ([]model.NodeView, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
+	foCfg := failover.DefaultConfig()
+	_, _ = s.st.GetSetting("failover_config", &foCfg)
+
 	s.mu.RLock()
 	ps := s.protoStatus
-	probes := s.nodeProbes
-	servers := s.nodeServer
-	streaks := s.failStreak
+	probes := make(map[string]adapter.ProtocolNodeProbe, len(s.nodeProbes))
+	for k, v := range s.nodeProbes {
+		probes[k] = v
+	}
+	servers := make(map[string]adapter.RemoteServerMetrics, len(s.nodeServer))
+	for k, v := range s.nodeServer {
+		servers[k] = v
+	}
+	streaks := make(map[string]int, len(s.failStreak))
+	for k, v := range s.failStreak {
+		streaks[k] = v
+	}
 	s.mu.RUnlock()
 
 	views := make([]model.NodeView, 0, len(nodes))
@@ -509,17 +665,17 @@ func (s *Service) BuildNodeViews() ([]model.NodeView, error) {
 		} else {
 			note := "Not currently active tunnel exit"
 			if !ps.Reachable {
-				note = "Yamabiko control socket not connected"
+				note = "Protocol control socket not connected"
 			}
-			gw.RTTMs = model.Unbound[float64]("ms", "yamabiko", note, now)
-			gw.MinRTTMs = model.Unbound[float64]("ms", "yamabiko", note, now)
-			gw.LossPct = model.Unbound[float64]("%", "yamabiko", note, now)
-			gw.BtlBwMbps = model.Unbound[float64]("Mbps", "yamabiko", note, now)
-			gw.Delivered = model.Unbound[uint64]("pkts", "yamabiko", note, now)
-			gw.Recovered = model.Unbound[uint64]("pkts", "yamabiko", note, now)
-			gw.BytesUp = model.Unbound[uint64]("bytes", "yamabiko", note, now)
-			gw.BytesDown = model.Unbound[uint64]("bytes", "yamabiko", note, now)
-			gw.ActiveFlows = model.Unbound[int64]("flows", "yamabiko", note, now)
+			gw.RTTMs = model.Unbound[float64]("ms", "protocol-adapter", note, now)
+			gw.MinRTTMs = model.Unbound[float64]("ms", "protocol-adapter", note, now)
+			gw.LossPct = model.Unbound[float64]("%", "protocol-adapter", note, now)
+			gw.BtlBwMbps = model.Unbound[float64]("Mbps", "protocol-adapter", note, now)
+			gw.Delivered = model.Unbound[uint64]("pkts", "protocol-adapter", note, now)
+			gw.Recovered = model.Unbound[uint64]("pkts", "protocol-adapter", note, now)
+			gw.BytesUp = model.Unbound[uint64]("bytes", "protocol-adapter", note, now)
+			gw.BytesDown = model.Unbound[uint64]("bytes", "protocol-adapter", note, now)
+			gw.ActiveFlows = model.Unbound[int64]("flows", "protocol-adapter", note, now)
 		}
 
 		// 2. Server stats strictly from this node's own linklab-agent
@@ -577,7 +733,7 @@ func (s *Service) BuildNodeViews() ([]model.NodeView, error) {
 			sv.ServiceState = "unknown"
 		}
 
-		// 3. Independent probe stats
+		// 3. Independent probe stats with genuine SQLite window computation
 		pr := model.NodeProbeStats{
 			Source:           "probe",
 			CollectedAt:      now,
@@ -596,12 +752,81 @@ func (s *Service) BuildNodeViews() ([]model.NodeView, error) {
 			pr.Reachable = model.Missing[bool]("", "probe", "no probe sample recorded yet", now)
 			pr.RTTMs = model.Missing[float64]("ms", "probe", "no probe sample recorded yet", now)
 		}
-		pr.JitterMs = model.Missing[float64]("ms", "probe", "insufficient multi-sample jitter window", now)
-		pr.LossPct = model.Missing[float64]("%", "probe", "requires active probe series", now)
-		pr.Availability24h = model.Missing[float64]("%", "probe", "insufficient 24h probe history", now)
-		pr.Availability7d = model.Missing[float64]("%", "probe", "insufficient 7d probe history", now)
+
+		recent, avail24h, avail7d, _ := s.st.ComputeNodeProbeWindow(n.ID, now)
+		if len(recent) > 0 {
+			// Restore latest reachability/RTT from persisted samples after restart or direct DB seed.
+			last := recent[len(recent)-1]
+			if pr.Reachable.Validity != model.ValidityOK && last.Reachable != nil {
+				pr.Reachable = model.OK(*last.Reachable, "", "probe:sqlite", last.SampledAt)
+				pr.CollectedAt = last.SampledAt
+				pr.Source = "probe:sqlite"
+				if *last.Reachable && last.RTTMs != nil {
+					pr.RTTMs = model.OK(*last.RTTMs, "ms", "probe:sqlite", last.SampledAt)
+				}
+			}
+			// Derive consecutive fails from persisted tail if in-memory streak is 0.
+			if pr.ConsecutiveFails == 0 {
+				streak := 0
+				for i := len(recent) - 1; i >= 0; i-- {
+					if recent[i].Reachable != nil && !*recent[i].Reachable {
+						streak++
+					} else {
+						break
+					}
+				}
+				pr.ConsecutiveFails = streak
+			}
+			var totalProbes, failedProbes int
+			var okRTTs []float64
+			for _, pt := range recent {
+				if pt.Reachable != nil {
+					totalProbes++
+					if !*pt.Reachable {
+						failedProbes++
+					} else if pt.RTTMs != nil {
+						okRTTs = append(okRTTs, *pt.RTTMs)
+					}
+				}
+			}
+			if totalProbes > 0 {
+				loss := round1(float64(failedProbes) * 100.0 / float64(totalProbes))
+				pr.LossPct = model.OK(loss, "%", "probe:window", now)
+			} else {
+				pr.LossPct = model.Missing[float64]("%", "probe", "requires active probe series", now)
+			}
+			if len(okRTTs) >= 2 {
+				var sumDiff float64
+				for i := 1; i < len(okRTTs); i++ {
+					sumDiff += math.Abs(okRTTs[i] - okRTTs[i-1])
+				}
+				jit := round1(sumDiff / float64(len(okRTTs)-1))
+				pr.JitterMs = model.OK(jit, "ms", "probe:window", now)
+			} else {
+				pr.JitterMs = model.Missing[float64]("ms", "probe", "insufficient multi-sample jitter window", now)
+			}
+		} else {
+			pr.JitterMs = model.Missing[float64]("ms", "probe", "insufficient multi-sample jitter window", now)
+			pr.LossPct = model.Missing[float64]("%", "probe", "requires active probe series", now)
+		}
+		if avail24h != nil {
+			pr.Availability24h = model.OK(*avail24h, "%", "probe:window-24h", now)
+		} else {
+			pr.Availability24h = model.Missing[float64]("%", "probe", "insufficient 24h probe history", now)
+		}
+		if avail7d != nil {
+			pr.Availability7d = model.OK(*avail7d, "%", "probe:window-7d", now)
+		} else {
+			pr.Availability7d = model.Missing[float64]("%", "probe", "insufficient 7d probe history", now)
+		}
 		pr.EgressIPv4 = model.Unbound[string]("", "egress-probe", "egress IP probe not executed", now)
 		pr.EgressIPv6 = model.Unbound[string]("", "egress-probe", "egress IP probe not executed", now)
+
+		if pr.Reachable.Validity == model.ValidityOK {
+			sc := failover.ScoreNode(model.NodeView{Node: n, ProbeStats: pr}, foCfg.MaxAllowedLossPct)
+			hs := int(math.Round(sc.TotalScore))
+			pr.HealthScore = &hs
+		}
 
 		ledger, _ := s.st.GetNodeTrafficLedger(n.ID, now)
 		views = append(views, model.NodeView{
@@ -626,6 +851,15 @@ func (s *Service) BuildDevices() ([]model.DeviceRecord, error) {
 		ctrlByMAC[strings.ToLower(c.MAC)] = c
 	}
 	now := time.Now().UTC()
+	summaries, _ := s.st.GetDeviceTrafficSummary(now)
+
+	s.mu.RLock()
+	rates := make(map[string][2]float64, len(s.devLiveRate))
+	for k, v := range s.devLiveRate {
+		rates[k] = v
+	}
+	s.mu.RUnlock()
+
 	for i := range stored {
 		mac := strings.ToLower(stored[i].MAC)
 		if c, ok := ctrlByMAC[mac]; ok {
@@ -633,13 +867,24 @@ func (s *Service) BuildDevices() ([]model.DeviceRecord, error) {
 		} else {
 			stored[i].Control = model.DeviceControlPolicy{MAC: stored[i].MAC, EnforcedState: "none"}
 		}
-		// Never fabricate per-device traffic rates on Linux host mode without conntrack accounting.
-		stored[i].LiveRxBps = model.Unsupported[float64]("bps", "per-device-acct", "per-client rate accounting requires gateway flow/nftables counter hook", now)
-		stored[i].LiveTxBps = model.Unsupported[float64]("bps", "per-device-acct", "per-client rate accounting requires gateway flow/nftables counter hook", now)
-		stored[i].TodayRxBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
-		stored[i].TodayTxBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
-		stored[i].WeekBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
-		stored[i].MonthBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
+		if r, ok := rates[mac]; ok {
+			stored[i].LiveRxBps = model.OK(r[0], "bps", "nft:inet/linklab_guard", now)
+			stored[i].LiveTxBps = model.OK(r[1], "bps", "nft:inet/linklab_guard", now)
+		} else {
+			stored[i].LiveRxBps = model.Unsupported[float64]("bps", "per-device-acct", "per-client rate accounting requires gateway flow/nftables counter hook", now)
+			stored[i].LiveTxBps = model.Unsupported[float64]("bps", "per-device-acct", "per-client rate accounting requires gateway flow/nftables counter hook", now)
+		}
+		if sm, ok := summaries[mac]; ok {
+			stored[i].TodayRxBytes = model.OK(sm.TodayRx, "bytes", "nft:inet/linklab_guard", now)
+			stored[i].TodayTxBytes = model.OK(sm.TodayTx, "bytes", "nft:inet/linklab_guard", now)
+			stored[i].WeekBytes = model.OK(sm.WeekTotal, "bytes", "nft:inet/linklab_guard", now)
+			stored[i].MonthBytes = model.OK(sm.MonthTotal, "bytes", "nft:inet/linklab_guard", now)
+		} else {
+			stored[i].TodayRxBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
+			stored[i].TodayTxBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
+			stored[i].WeekBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
+			stored[i].MonthBytes = model.Unsupported[uint64]("bytes", "per-device-acct", "awaiting counter hook", now)
+		}
 	}
 	return stored, nil
 }
@@ -789,16 +1034,208 @@ func (s *Service) BuildTopology() (model.TopologyGraph, error) {
 
 func (s *Service) BuildTrafficTotals() model.TrafficTotals {
 	now := time.Now().UTC()
-	return model.TrafficTotals{
-		TodayRxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "cumulative calendar window requires longer runtime history", now),
-		TodayTxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "cumulative calendar window requires longer runtime history", now),
-		WeekRxBytes:  model.Missing[uint64]("bytes", "proc:/proc/net/dev", "cumulative calendar window requires longer runtime history", now),
-		WeekTxBytes:  model.Missing[uint64]("bytes", "proc:/proc/net/dev", "cumulative calendar window requires longer runtime history", now),
-		MonthRxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "cumulative calendar window requires longer runtime history", now),
-		MonthTxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "cumulative calendar window requires longer runtime history", now),
-		PeakRxBps:    model.OK(s.todayPeakRx, "bps", "proc:/proc/net/dev", now),
-		PeakTxBps:    model.OK(s.todayPeakTx, "bps", "proc:/proc/net/dev", now),
+	s.mu.RLock()
+	peakRx := s.todayPeakRx
+	peakTx := s.todayPeakTx
+	s.mu.RUnlock()
+
+	todayRx, todayTx, weekRx, weekTx, monthRx, monthTx, hasData, err := s.st.GetGatewayTrafficTotals(now)
+	if err == nil && hasData {
+		return model.TrafficTotals{
+			TodayRxBytes: model.OK(todayRx, "bytes", "proc:/proc/net/dev", now),
+			TodayTxBytes: model.OK(todayTx, "bytes", "proc:/proc/net/dev", now),
+			WeekRxBytes:  model.OK(weekRx, "bytes", "proc:/proc/net/dev", now),
+			WeekTxBytes:  model.OK(weekTx, "bytes", "proc:/proc/net/dev", now),
+			MonthRxBytes: model.OK(monthRx, "bytes", "proc:/proc/net/dev", now),
+			MonthTxBytes: model.OK(monthTx, "bytes", "proc:/proc/net/dev", now),
+			PeakRxBps:    model.OK(peakRx, "bps", "proc:/proc/net/dev", now),
+			PeakTxBps:    model.OK(peakTx, "bps", "proc:/proc/net/dev", now),
+		}
 	}
+	return model.TrafficTotals{
+		TodayRxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "awaiting gateway WAN counter baseline", now),
+		TodayTxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "awaiting gateway WAN counter baseline", now),
+		WeekRxBytes:  model.Missing[uint64]("bytes", "proc:/proc/net/dev", "awaiting gateway WAN counter baseline", now),
+		WeekTxBytes:  model.Missing[uint64]("bytes", "proc:/proc/net/dev", "awaiting gateway WAN counter baseline", now),
+		MonthRxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "awaiting gateway WAN counter baseline", now),
+		MonthTxBytes: model.Missing[uint64]("bytes", "proc:/proc/net/dev", "awaiting gateway WAN counter baseline", now),
+		PeakRxBps:    model.OK(peakRx, "bps", "proc:/proc/net/dev", now),
+		PeakTxBps:    model.OK(peakTx, "bps", "proc:/proc/net/dev", now),
+	}
+}
+
+// RecordEnforcedPause updates the scheduler's in-memory view after a manual device control change.
+func (s *Service) RecordEnforcedPause(mac string, paused bool) {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if mac == "" {
+		return
+	}
+	s.mu.Lock()
+	s.enforcedPause[mac] = paused
+	s.mu.Unlock()
+}
+
+// ReconcileDeviceControls enforces quiet-hours schedules and daily traffic quotas via nftables
+// strictly when CanManageNet is true, only applying on effective state transitions.
+func (s *Service) ReconcileDeviceControls(ctx context.Context, now time.Time) {
+	caps := s.Capabilities()
+	if !caps.CanManageNet {
+		return
+	}
+	ctrls, err := s.st.ListDeviceControls()
+	if err != nil || len(ctrls) == 0 {
+		return
+	}
+	summaries, _ := s.st.GetDeviceTrafficSummary(now)
+	var protectMACs []string
+	protectSet := map[string]bool{}
+	for _, ifc := range caps.DetectedInterfaces {
+		if ifc.MAC != "" {
+			m := strings.ToLower(ifc.MAC)
+			protectMACs = append(protectMACs, m)
+			protectSet[m] = true
+		}
+	}
+
+	localNow := now.Local()
+	for _, c := range ctrls {
+		mac := strings.ToLower(strings.TrimSpace(c.MAC))
+		if mac == "" || protectSet[mac] {
+			continue
+		}
+		var todayBytes uint64
+		if sm, ok := summaries[mac]; ok {
+			todayBytes = sm.TodayRx + sm.TodayTx
+		}
+		shouldPause, reason := EffectiveDevicePaused(c, todayBytes, localNow)
+
+		s.mu.RLock()
+		prev, known := s.enforcedPause[mac]
+		s.mu.RUnlock()
+		if known && prev == shouldPause {
+			continue
+		}
+		// Skip needless nftables calls when no pause or rate limit is configured and nothing changed.
+		if !known && !shouldPause && c.DownLimitMbps <= 0 && c.UpLimitMbps <= 0 {
+			s.mu.Lock()
+			s.enforcedPause[mac] = false
+			s.mu.Unlock()
+			continue
+		}
+
+		applyCtrl := c
+		applyCtrl.Paused = shouldPause
+		enforced, enfReason, appErr := s.gw.ApplyDeviceControl(ctx, applyCtrl, nil, protectMACs)
+		if appErr == nil {
+			s.mu.Lock()
+			s.enforcedPause[mac] = shouldPause
+			s.mu.Unlock()
+		}
+		// Preserve user's saved manual c.Paused flag while updating enforcement status/reason.
+		c.EnforcedState = enforced
+		if reason != "" && appErr == nil {
+			c.EnforcedReason = fmt.Sprintf("%s (%s)", reason, enfReason)
+		} else {
+			c.EnforcedReason = enfReason
+		}
+		_ = s.st.UpsertDeviceControl(c)
+
+		if (known && prev != shouldPause) || (!known && shouldPause && !c.Paused) {
+			title := "Device auto-resumed by schedule"
+			if shouldPause {
+				title = "Device auto-paused by policy"
+			}
+			sev := "info"
+			if appErr != nil {
+				sev = "error"
+				title = "Scheduled device control failed"
+			}
+			_, _ = s.st.AppendEvent(model.TimelineEvent{
+				Timestamp: now.UTC(), Category: "policy", Severity: sev, Actor: "scheduler",
+				DeviceMAC: mac, Title: title, Summary: c.EnforcedReason, Source: "telemetry:scheduler",
+			})
+		}
+	}
+}
+
+// EvaluateAndApplyFailover evaluates candidate nodes and executes a verified exit switch ONLY
+// when failover_config.mode == "auto" and the configured protocol adapter is reachable/bound.
+func (s *Service) EvaluateAndApplyFailover(ctx context.Context, now time.Time) (model.FailoverEvaluation, *model.FailoverDecision) {
+	cfg := failover.DefaultConfig()
+	_, _ = s.st.GetSetting("failover_config", &cfg)
+
+	views, err := s.BuildNodeViews()
+	if err != nil {
+		return model.FailoverEvaluation{EvaluatedAt: now.UTC(), Reason: "Failed to load nodes: " + err.Error()}, nil
+	}
+	ev := failover.Evaluate(cfg, views, s.LastSwitchAt(), now.UTC())
+	if cfg.Mode != "auto" || !ev.ShouldSwitch || ev.RecommendedNodeID == "" {
+		return ev, nil
+	}
+	proto := s.Protocol()
+	if proto == nil {
+		return ev, nil
+	}
+	if y, ok := proto.(*protocol.YamabikoAdapter); ok && !y.Configured() {
+		return ev, nil
+	}
+
+	var target *model.NodeRecord
+	for i := range views {
+		if views[i].Node.ID == ev.RecommendedNodeID {
+			cp := views[i].Node
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return ev, nil
+	}
+
+	verifiedActive, oldNote, swErr := proto.SwitchExit(ctx, target.Name)
+	dec := model.FailoverDecision{
+		ID:              failover.NewDecisionID(),
+		CreatedAt:       now.UTC(),
+		TriggerType:     "auto",
+		FromNodeID:      ev.ActiveNodeID,
+		FromNodeName:    ev.ActiveNodeName,
+		ToNodeID:        target.ID,
+		ToNodeName:      target.Name,
+		Reason:          ev.Reason,
+		Scores:          ev.Candidates,
+		NewConnVerified: swErr == nil && verifiedActive == target.Name,
+		OldConnNote:     oldNote,
+		Outcome:         "switched",
+	}
+	if swErr != nil || !dec.NewConnVerified {
+		dec.Outcome = "failed"
+		if swErr != nil {
+			dec.RecommendedAction = "Inspect protocol control plane and target reachability: " + config.RedactError(swErr)
+		} else {
+			dec.RecommendedAction = fmt.Sprintf("Read-back verification mismatch: active=%q expected=%q", verifiedActive, target.Name)
+		}
+		_ = s.st.InsertFailoverDecision(dec)
+		_, _ = s.st.AppendEvent(model.TimelineEvent{
+			Timestamp: now.UTC(), Category: "failover", Severity: "error", Actor: "auto-failover",
+			NodeID: target.ID, Title: "Auto-failover switch failed for " + target.Name,
+			Summary: dec.RecommendedAction, Source: proto.Name() + "-control",
+		})
+		return ev, &dec
+	}
+
+	_ = s.st.SetActiveNode(target.ID)
+	s.SetLastSwitchAt(now.UTC())
+	_ = s.st.InsertFailoverDecision(dec)
+	_, _ = s.st.AppendEvent(model.TimelineEvent{
+		Timestamp: now.UTC(), Category: "failover", Severity: "info", Actor: "auto-failover",
+		NodeID: target.ID, Title: "Auto-failover switched exit to " + target.Name,
+		Summary: fmt.Sprintf("%s; %s", ev.Reason, oldNote), Source: proto.Name() + "-control",
+	})
+	return ev, &dec
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
 }
 
 func mapBandToConn(band string) string {

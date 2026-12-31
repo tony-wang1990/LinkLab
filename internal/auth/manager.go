@@ -55,10 +55,11 @@ type loginAttempt struct {
 // Manager provides SQLite-backed sessions, Argon2id user management, RBAC, CSRF,
 // and login rate limiting. Sessions persist across browser close and daemon restart.
 type Manager struct {
-	st         *store.Store
-	secureTLS  bool
-	mu         sync.Mutex
-	rateByIP   map[string]*loginAttempt
+	st        *store.Store
+	secureTLS bool
+	demoMode  bool
+	mu        sync.Mutex
+	rateByIP  map[string]*loginAttempt
 }
 
 func NewManager(st *store.Store, secureTLS bool) *Manager {
@@ -67,6 +68,10 @@ func NewManager(st *store.Store, secureTLS bool) *Manager {
 		secureTLS: secureTLS,
 		rateByIP:  map[string]*loginAttempt{},
 	}
+}
+
+func (m *Manager) SetDemoMode(enabled bool) {
+	m.demoMode = enabled
 }
 
 func randomHex(n int) (string, error) {
@@ -274,7 +279,11 @@ func (m *Manager) CreateSession(u model.UserAccount, remember bool, deviceLabel,
 }
 
 func (m *Manager) SetCookies(w http.ResponseWriter, rawToken string, p Principal, r *http.Request) {
-	secure := m.secureTLS || r.TLS != nil
+	secure := m.secureTLS || r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	sameSite := http.SameSiteLaxMode
+	if m.demoMode && secure {
+		sameSite = http.SameSiteNoneMode
+	}
 	maxAge := int(time.Until(p.ExpiresAt).Seconds())
 	if maxAge < 0 {
 		maxAge = 0
@@ -284,7 +293,7 @@ func (m *Manager) SetCookies(w http.ResponseWriter, rawToken string, p Principal
 		Value:    rawToken,
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: sameSite,
 		Secure:   secure,
 	}
 	csrfCookie := &http.Cookie{
@@ -292,7 +301,7 @@ func (m *Manager) SetCookies(w http.ResponseWriter, rawToken string, p Principal
 		Value:    p.CSRFToken,
 		Path:     "/",
 		HttpOnly: false,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: sameSite,
 		Secure:   secure,
 	}
 	if p.RememberDevice {
@@ -398,7 +407,16 @@ func SameOriginOK(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if fwdHost := r.Header.Get("X-Forwarded-Host"); fwdHost != "" {
+		first, _, _ := strings.Cut(fwdHost, ",")
+		if strings.EqualFold(u.Host, strings.TrimSpace(first)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) RequireAuth(next http.HandlerFunc) http.HandlerFunc {

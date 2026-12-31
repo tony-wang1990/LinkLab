@@ -48,8 +48,8 @@ make demo
 
 ### Option 2: Prebuilt Release Binary (Production)
 ```bash
-tar -xzf linklab-0.1.0-linux-arm64.tar.gz   # or linux-amd64
-cd linklab-0.1.0-linux-arm64
+tar -xzf linklab-0.2.0-linux-arm64.tar.gz   # or linux-amd64
+cd linklab-0.2.0-linux-arm64
 sudo ./deploy/install.sh
 sudo LINKLAB_ADMIN_PASSWORD='your-strong-password' /usr/local/bin/linklab init --data-dir /var/lib/linklab
 sudo systemctl enable --now linklab

@@ -1268,7 +1268,7 @@ func (p *Provider) UpdateComponents() []model.ComponentUpdateInfo {
 	}
 	return []model.ComponentUpdateInfo{
 		{
-			Component: "linklab", Repo: "tony-wang1990/LinkLab", CurrentVersion: "0.1.0", LatestVersion: "0.1.0",
+			Component: "linklab", Repo: "tony-wang1990/LinkLab", CurrentVersion: "0.2.0", LatestVersion: "0.2.0",
 			UpdateAvailable: false, ProtocolGenOK: true, ProtocolGenNote: "Up to date", Arch: "arm64",
 			SignaturePresent: true, ChecksumPresent: true, CheckedAt: now, AutoInstall: false,
 		},

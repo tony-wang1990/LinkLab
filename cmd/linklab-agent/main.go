@@ -26,7 +26,7 @@ import (
 	"github.com/tony-wang1990/LinkLab/internal/updater"
 )
 
-var agentVersion = "0.1.0"
+var agentVersion = "0.2.0"
 
 // AgentServer is the minimal, least-privilege daemon deployed on remote VPS nodes.
 // Zero arbitrary shell execution: only fixed metrics and cryptographically verified atomic updates.

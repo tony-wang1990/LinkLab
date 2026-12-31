@@ -320,6 +320,27 @@ CREATE TABLE IF NOT EXISTS ap_configs (
 );
 `,
 	},
+	{
+		version: 3,
+		name:    "add_gateway_and_device_counters",
+		sql: `
+CREATE TABLE IF NOT EXISTS gateway_traffic_daily (
+	day_utc TEXT PRIMARY KEY,
+	rx_bytes INTEGER NOT NULL DEFAULT 0,
+	tx_bytes INTEGER NOT NULL DEFAULT 0,
+	last_counter_rx INTEGER NOT NULL DEFAULT 0,
+	last_counter_tx INTEGER NOT NULL DEFAULT 0,
+	sampled_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS device_traffic_counters (
+	mac TEXT PRIMARY KEY,
+	last_counter_rx INTEGER NOT NULL DEFAULT 0,
+	last_counter_tx INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL
+);
+`,
+	},
 }
 
 // Migrate applies all unapplied schema migrations inside individual transactions.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/tony-wang1990/LinkLab/internal/model"
@@ -311,6 +312,63 @@ func (s *Store) ListNodeHistory(nodeID string, since time.Time, sourceKind strin
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// ComputeNodeProbeWindow returns the latest 20 probe samples (chronological) plus exact 24h/7d availability percentages.
+func (s *Store) ComputeNodeProbeWindow(nodeID string, now time.Time) (recent []model.NodeHistoryPoint, avail24h, avail7d *float64, err error) {
+	rows, err := s.db.Query(
+		`SELECT sampled_at, source_kind, rtt_ms, reachable
+		 FROM node_samples WHERE node_id = ? AND source_kind = 'probe'
+		 ORDER BY sampled_at DESC, id DESC LIMIT 20`,
+		nodeID,
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p model.NodeHistoryPoint
+		var ts string
+		var rtt sql.NullFloat64
+		var reach sql.NullInt64
+		if err := rows.Scan(&ts, &p.SourceKind, &rtt, &reach); err != nil {
+			return nil, nil, nil, err
+		}
+		p.SampledAt = parseTime(ts)
+		if rtt.Valid {
+			v := rtt.Float64
+			p.RTTMs = &v
+		}
+		if reach.Valid {
+			b := reach.Int64 != 0
+			p.Reachable = &b
+		}
+		recent = append(recent, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	// Reverse to chronological order for consecutive RTT jitter calculation.
+	for i, j := 0, len(recent)-1; i < j; i, j = i+1, j-1 {
+		recent[i], recent[j] = recent[j], recent[i]
+	}
+
+	calcAvail := func(since time.Time) *float64 {
+		var total, okCount int64
+		if qErr := s.db.QueryRow(
+			`SELECT COUNT(*), COALESCE(SUM(CASE WHEN reachable=1 THEN 1 ELSE 0 END), 0)
+			 FROM node_samples WHERE node_id = ? AND source_kind = 'probe' AND sampled_at >= ? AND reachable IS NOT NULL`,
+			nodeID, fmtTime(since),
+		).Scan(&total, &okCount); qErr != nil || total == 0 {
+			return nil
+		}
+		pct := float64(okCount) * 100.0 / float64(total)
+		pct = float64(int(pct*10+0.5)) / 10
+		return &pct
+	}
+	avail24h = calcAvail(now.UTC().Add(-24 * time.Hour))
+	avail7d = calcAvail(now.UTC().Add(-7 * 24 * time.Hour))
+	return recent, avail24h, avail7d, nil
 }
 
 // RecordNodeTrafficCounter safely accumulates monotonic counter deltas into node_traffic_ledger,
@@ -1314,4 +1372,169 @@ func (s *Store) PruneOldSamples(retentionDays int) error {
 	_, _ = s.db.Exec(`DELETE FROM node_samples WHERE sampled_at < ?`, cutoff)
 	_, _ = s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, fmtTime(time.Now().AddDate(0, 0, -7)))
 	return nil
+}
+
+// --- Gateway WAN & Per-Device Counter-Reset-Safe Traffic Accounting ---
+
+type DeviceTrafficSummary struct {
+	TodayRx    uint64
+	TodayTx    uint64
+	WeekTotal  uint64
+	MonthTotal uint64
+}
+
+func (s *Store) RecordGatewayTrafficCounter(txBytes, rxBytes uint64, at time.Time) error {
+	day := at.UTC().Format("2006-01-02")
+	var lastRx, lastTx uint64
+	var curRx, curTx uint64
+	err := s.db.QueryRow(
+		`SELECT rx_bytes, tx_bytes, last_counter_rx, last_counter_tx FROM gateway_traffic_daily WHERE day_utc=?`, day,
+	).Scan(&curRx, &curTx, &lastRx, &lastTx)
+	if err == sql.ErrNoRows {
+		// Check previous day's last counters as baseline only if needed; baseline day starts at 0 delta
+		// so existing uptime bytes are never falsely credited to today.
+		_, insErr := s.db.Exec(
+			`INSERT INTO gateway_traffic_daily (day_utc, rx_bytes, tx_bytes, last_counter_rx, last_counter_tx, sampled_at)
+			 VALUES (?, 0, 0, ?, ?, ?)`,
+			day, rxBytes, txBytes, fmtTime(at),
+		)
+		return insErr
+	}
+	if err != nil {
+		return err
+	}
+	var deltaRx, deltaTx uint64
+	if rxBytes >= lastRx {
+		deltaRx = rxBytes - lastRx
+	} else {
+		deltaRx = rxBytes // counter reset / host reboot
+	}
+	if txBytes >= lastTx {
+		deltaTx = txBytes - lastTx
+	} else {
+		deltaTx = txBytes // counter reset / host reboot
+	}
+	_, err = s.db.Exec(
+		`UPDATE gateway_traffic_daily SET rx_bytes=?, tx_bytes=?, last_counter_rx=?, last_counter_tx=?, sampled_at=? WHERE day_utc=?`,
+		curRx+deltaRx, curTx+deltaTx, rxBytes, txBytes, fmtTime(at), day,
+	)
+	return err
+}
+
+func (s *Store) GetGatewayTrafficTotals(now time.Time) (todayRx, todayTx, weekRx, weekTx, monthRx, monthTx uint64, hasData bool, err error) {
+	u := now.UTC()
+	dayStr := u.Format("2006-01-02")
+	weekStart := u.AddDate(0, 0, -6).Format("2006-01-02")
+	monthStart := u.AddDate(0, 0, -29).Format("2006-01-02")
+
+	var cnt int
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM gateway_traffic_daily WHERE day_utc >= ?`, monthStart).Scan(&cnt); err != nil {
+		return
+	}
+	if cnt == 0 {
+		return
+	}
+	hasData = true
+	_ = s.db.QueryRow(`SELECT COALESCE(rx_bytes,0), COALESCE(tx_bytes,0) FROM gateway_traffic_daily WHERE day_utc=?`, dayStr).Scan(&todayRx, &todayTx)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) FROM gateway_traffic_daily WHERE day_utc >= ?`, weekStart).Scan(&weekRx, &weekTx)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) FROM gateway_traffic_daily WHERE day_utc >= ?`, monthStart).Scan(&monthRx, &monthTx)
+	return
+}
+
+func (s *Store) RecordDeviceTrafficCounter(mac string, rxBytes, txBytes uint64, at time.Time) error {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if mac == "" {
+		return nil
+	}
+	day := at.UTC().Format("2006-01-02")
+	var lastRx, lastTx uint64
+	err := s.db.QueryRow(
+		`SELECT last_counter_rx, last_counter_tx FROM device_traffic_counters WHERE mac=?`, mac,
+	).Scan(&lastRx, &lastTx)
+	if err == sql.ErrNoRows {
+		if _, err := s.db.Exec(
+			`INSERT INTO device_traffic_counters (mac, last_counter_rx, last_counter_tx, updated_at) VALUES (?, ?, ?, ?)`,
+			mac, rxBytes, txBytes, fmtTime(at),
+		); err != nil {
+			return err
+		}
+		// Seed baseline row in daily table (0 delta) only if device row exists (FK-safe).
+		_, _ = s.db.Exec(
+			`INSERT OR IGNORE INTO device_traffic_daily (mac, day_utc, rx_bytes, tx_bytes, sampled_at) VALUES (?, ?, 0, 0, ?)`,
+			mac, day, fmtTime(at),
+		)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var deltaRx, deltaTx uint64
+	if rxBytes >= lastRx {
+		deltaRx = rxBytes - lastRx
+	} else {
+		deltaRx = rxBytes // counter reset
+	}
+	if txBytes >= lastTx {
+		deltaTx = txBytes - lastTx
+	} else {
+		deltaTx = txBytes // counter reset
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(
+		`UPDATE device_traffic_counters SET last_counter_rx=?, last_counter_tx=?, updated_at=? WHERE mac=?`,
+		rxBytes, txBytes, fmtTime(at), mac,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO device_traffic_daily (mac, day_utc, rx_bytes, tx_bytes, sampled_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(mac, day_utc) DO UPDATE SET
+		 rx_bytes = rx_bytes + excluded.rx_bytes,
+		 tx_bytes = tx_bytes + excluded.tx_bytes,
+		 sampled_at = excluded.sampled_at`,
+		mac, day, deltaRx, deltaTx, fmtTime(at),
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) GetDeviceTrafficSummary(now time.Time) (map[string]DeviceTrafficSummary, error) {
+	u := now.UTC()
+	dayStr := u.Format("2006-01-02")
+	weekStart := u.AddDate(0, 0, -6).Format("2006-01-02")
+	monthStart := u.AddDate(0, 0, -29).Format("2006-01-02")
+	rows, err := s.db.Query(
+		`SELECT mac, day_utc, rx_bytes, tx_bytes FROM device_traffic_daily WHERE day_utc >= ?`,
+		monthStart,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]DeviceTrafficSummary{}
+	for rows.Next() {
+		var mac, day string
+		var rx, tx uint64
+		if err := rows.Scan(&mac, &day, &rx, &tx); err != nil {
+			return nil, err
+		}
+		sm := out[mac]
+		total := rx + tx
+		sm.MonthTotal += total
+		if day >= weekStart {
+			sm.WeekTotal += total
+		}
+		if day == dayStr {
+			sm.TodayRx += rx
+			sm.TodayTx += tx
+		}
+		out[mac] = sm
+	}
+	return out, rows.Err()
 }

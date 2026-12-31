@@ -35,6 +35,7 @@ type Config struct {
 	UpdateBaseURL      string `yaml:"update_base_url"` // empty = https://api.github.com
 	ReleaseDownloadURL string `yaml:"release_download_url"`
 	UpstreamPubKey     string `yaml:"upstream_pubkey"`
+	EgressCheckURL     string `yaml:"egress_check_url"` // optional; empty disables outbound egress IP checks
 }
 
 // DefaultUpstreamPubKey is the published Ed25519 release signing key for

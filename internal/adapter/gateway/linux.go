@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tony-wang1990/LinkLab/internal/adapter"
+	"github.com/tony-wang1990/LinkLab/internal/capability"
 	"github.com/tony-wang1990/LinkLab/internal/model"
 )
 
@@ -345,6 +346,105 @@ func (g *LinuxGateway) CollectDevices(ctx context.Context) ([]adapter.Discovered
 	return res, nil
 }
 
+// DeviceByteCounters holds raw per-MAC forwarded byte totals from nftables `inet linklab_guard/accounting`.
+type DeviceByteCounters struct {
+	RxBytes uint64
+	TxBytes uint64
+}
+
+// BuildRateLimitRules generates nftables limit-rate rules (converted from Mbps to kbytes/second).
+func BuildRateLimitRules(mac string, downMbps, upMbps float64) []string {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	comment := "ll_rate:" + mac
+	var rules []string
+	if downMbps > 0 {
+		kbps := int(downMbps * 1000 / 8)
+		if kbps < 1 {
+			kbps = 1
+		}
+		rules = append(rules, fmt.Sprintf(`ether daddr %s limit rate over %d kbytes/second drop comment "%s"`, mac, kbps, comment))
+	}
+	if upMbps > 0 {
+		kbps := int(upMbps * 1000 / 8)
+		if kbps < 1 {
+			kbps = 1
+		}
+		rules = append(rules, fmt.Sprintf(`ether saddr %s limit rate over %d kbytes/second drop comment "%s"`, mac, kbps, comment))
+	}
+	return rules
+}
+
+// ParseNFTHandlesByComment extracts `# handle N` identifiers matching comment from `nft -a list chain ...`.
+func ParseNFTHandlesByComment(raw, comment string) []string {
+	var handles []string
+	needle := `comment "` + comment + `"`
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.Contains(line, needle) {
+			continue
+		}
+		idx := strings.LastIndex(line, "# handle ")
+		if idx < 0 {
+			continue
+		}
+		h := strings.TrimSpace(line[idx+len("# handle "):])
+		if fields := strings.Fields(h); len(fields) > 0 {
+			handles = append(handles, fields[0])
+		}
+	}
+	return handles
+}
+
+// ParseNFTAccountingJSON parses `nft -j list chain inet linklab_guard accounting` output.
+func ParseNFTAccountingJSON(raw []byte) map[string]DeviceByteCounters {
+	out := map[string]DeviceByteCounters{}
+	var doc struct {
+		NFTables []struct {
+			Rule *struct {
+				Comment string            `json:"comment"`
+				Expr    []json.RawMessage `json:"expr"`
+			} `json:"rule"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return out
+	}
+	for _, item := range doc.NFTables {
+		if item.Rule == nil || item.Rule.Comment == "" {
+			continue
+		}
+		var mac string
+		isRx := false
+		if strings.HasPrefix(item.Rule.Comment, "ll_rx:") {
+			mac = strings.ToLower(strings.TrimPrefix(item.Rule.Comment, "ll_rx:"))
+			isRx = true
+		} else if strings.HasPrefix(item.Rule.Comment, "ll_tx:") {
+			mac = strings.ToLower(strings.TrimPrefix(item.Rule.Comment, "ll_tx:"))
+		} else {
+			continue
+		}
+		var bytes uint64
+		for _, exprRaw := range item.Rule.Expr {
+			var e struct {
+				Counter *struct {
+					Bytes uint64 `json:"bytes"`
+				} `json:"counter"`
+			}
+			if json.Unmarshal(exprRaw, &e) == nil && e.Counter != nil {
+				bytes = e.Counter.Bytes
+				break
+			}
+		}
+		cur := out[mac]
+		if isRx {
+			cur.RxBytes = bytes
+		} else {
+			cur.TxBytes = bytes
+		}
+		out[mac] = cur
+	}
+	return out
+}
+
 // ApplyDeviceControl manages an isolated nftables table (`inet linklab_guard`) without
 // ever altering OpenWrt's `fw4` or system firewall tables. Protects admin MACs/IPs.
 func (g *LinuxGateway) ApplyDeviceControl(ctx context.Context, ctrl model.DeviceControlPolicy, protectIPs, protectMACs []string) (string, string, error) {
@@ -360,48 +460,133 @@ func (g *LinuxGateway) ApplyDeviceControl(ctx context.Context, ctrl model.Device
 	if _, err := exec.LookPath("nft"); err != nil {
 		return "unsupported", "nftables (nft) not installed on this host", nil
 	}
-	if os.Geteuid() != 0 {
+	if !capability.HasCapNetAdmin() {
 		return "unsupported", "requires CAP_NET_ADMIN / root privileges to manage nftables", nil
 	}
 
 	if err := ensureLinkLabNFTTable(ctx); err != nil {
 		return "error", err.Error(), err
 	}
-	// Remove old entries for this MAC first (best effort)
+	// Remove old pause and rate-limit entries for this MAC first (best effort)
 	_ = g.RemoveDeviceControl(ctx, mac)
 
+	var appliedNotes []string
 	if ctrl.Paused {
 		cmd := exec.CommandContext(ctx, "nft", "add", "element", "inet", "linklab_guard", "paused_macs", fmt.Sprintf("{ %s }", mac))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "error", strings.TrimSpace(string(out)), err
 		}
-		// Read-back verification
 		verifyOut, err := exec.CommandContext(ctx, "nft", "list", "set", "inet", "linklab_guard", "paused_macs").CombinedOutput()
 		if err != nil || !strings.Contains(strings.ToLower(string(verifyOut)), mac) {
 			return "error", "nftables read-back verification failed after pausing device", fmt.Errorf("verification failed")
 		}
-		return "active", "Enforced and verified in nftables set inet linklab_guard/paused_macs", nil
+		appliedNotes = append(appliedNotes, "paused in inet linklab_guard/paused_macs")
 	}
-	if ctrl.DownLimitMbps > 0 || ctrl.UpLimitMbps > 0 {
-		return "pending", "Traffic shaping rule saved; per-MAC tc class requires configured LAN bridge", nil
+
+	rules := BuildRateLimitRules(mac, ctrl.DownLimitMbps, ctrl.UpLimitMbps)
+	if len(rules) > 0 {
+		comment := "ll_rate:" + mac
+		for _, rule := range rules {
+			args := append([]string{"add", "rule", "inet", "linklab_guard", "rate_limit"}, strings.Fields(rule)...)
+			if out, err := exec.CommandContext(ctx, "nft", args...).CombinedOutput(); err != nil {
+				return "error", strings.TrimSpace(string(out)), err
+			}
+		}
+		verifyOut, err := exec.CommandContext(ctx, "nft", "-a", "list", "chain", "inet", "linklab_guard", "rate_limit").CombinedOutput()
+		if err != nil || len(ParseNFTHandlesByComment(string(verifyOut), comment)) < len(rules) {
+			return "error", "nftables read-back verification failed for rate limit rules", fmt.Errorf("rate limit verification failed")
+		}
+		appliedNotes = append(appliedNotes, fmt.Sprintf("rate-limited ↓%.1f/↑%.1f Mbps", ctrl.DownLimitMbps, ctrl.UpLimitMbps))
+	}
+
+	if len(appliedNotes) > 0 {
+		return "active", "Enforced and verified: " + strings.Join(appliedNotes, "; "), nil
 	}
 	return "none", "No active restrictions enforced", nil
 }
 
 func (g *LinuxGateway) RemoveDeviceControl(ctx context.Context, mac string) error {
 	mac = strings.ToLower(strings.TrimSpace(mac))
-	if os.Geteuid() != 0 {
+	if !capability.HasCapNetAdmin() {
 		return nil
 	}
 	if _, err := exec.LookPath("nft"); err != nil {
 		return nil
 	}
 	_ = exec.CommandContext(ctx, "nft", "delete", "element", "inet", "linklab_guard", "paused_macs", fmt.Sprintf("{ %s }", mac)).Run()
+	if out, err := exec.CommandContext(ctx, "nft", "-a", "list", "chain", "inet", "linklab_guard", "rate_limit").Output(); err == nil {
+		for _, h := range ParseNFTHandlesByComment(string(out), "ll_rate:"+mac) {
+			_ = exec.CommandContext(ctx, "nft", "delete", "rule", "inet", "linklab_guard", "rate_limit", "handle", h).Run()
+		}
+	}
 	return nil
+}
+
+// SyncDeviceAccounting ensures per-MAC rx/tx counter rules exist in inet linklab_guard/accounting.
+func (g *LinuxGateway) SyncDeviceAccounting(ctx context.Context, macs []string) error {
+	if !capability.HasCapNetAdmin() {
+		return nil
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		return nil
+	}
+	if err := ensureLinkLabNFTTable(ctx); err != nil {
+		return err
+	}
+	raw, err := exec.CommandContext(ctx, "nft", "-j", "list", "chain", "inet", "linklab_guard", "accounting").Output()
+	if err != nil {
+		return err
+	}
+	existing := ParseNFTAccountingJSON(raw)
+	for _, m := range macs {
+		mac := strings.ToLower(strings.TrimSpace(m))
+		if _, err := net.ParseMAC(mac); err != nil {
+			continue
+		}
+		if _, ok := existing[mac]; ok {
+			continue
+		}
+		rxRule := []string{"add", "rule", "inet", "linklab_guard", "accounting", "ether", "daddr", mac, "counter", "comment", fmt.Sprintf(`"ll_rx:%s"`, mac)}
+		txRule := []string{"add", "rule", "inet", "linklab_guard", "accounting", "ether", "saddr", mac, "counter", "comment", fmt.Sprintf(`"ll_tx:%s"`, mac)}
+		_ = exec.CommandContext(ctx, "nft", rxRule...).Run()
+		_ = exec.CommandContext(ctx, "nft", txRule...).Run()
+	}
+	return nil
+}
+
+// CollectDeviceCounters reads genuine per-MAC forwarded byte counters from nftables.
+func (g *LinuxGateway) CollectDeviceCounters(ctx context.Context) (map[string]DeviceByteCounters, bool) {
+	if !capability.HasCapNetAdmin() {
+		return nil, false
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		return nil, false
+	}
+	raw, err := exec.CommandContext(ctx, "nft", "-j", "list", "chain", "inet", "linklab_guard", "accounting").Output()
+	if err != nil {
+		return nil, false
+	}
+	counters := ParseNFTAccountingJSON(raw)
+	if len(counters) == 0 {
+		return nil, false
+	}
+	return counters, true
 }
 
 func ensureLinkLabNFTTable(ctx context.Context) error {
 	if err := exec.CommandContext(ctx, "nft", "list", "table", "inet", "linklab_guard").Run(); err == nil {
+		// Ensure newer chains exist on upgrades from v0.1.0 tables.
+		_ = exec.CommandContext(ctx, "nft", "add", "chain", "inet", "linklab_guard", "rate_limit").Run()
+		_ = exec.CommandContext(ctx, "nft", "add", "chain", "inet", "linklab_guard", "accounting").Run()
+		if out, err := exec.CommandContext(ctx, "nft", "list", "chain", "inet", "linklab_guard", "forward").Output(); err == nil {
+			text := string(out)
+			if !strings.Contains(text, "jump rate_limit") {
+				_ = exec.CommandContext(ctx, "nft", "add", "rule", "inet", "linklab_guard", "forward", "jump", "rate_limit").Run()
+			}
+			if !strings.Contains(text, "jump accounting") {
+				_ = exec.CommandContext(ctx, "nft", "add", "rule", "inet", "linklab_guard", "forward", "jump", "accounting").Run()
+			}
+		}
 		return nil
 	}
 	script := `
@@ -409,10 +594,16 @@ table inet linklab_guard {
 	set paused_macs {
 		type ether_addr
 	}
+	chain rate_limit {
+	}
+	chain accounting {
+	}
 	chain forward {
 		type filter hook forward priority -5; policy accept;
 		ether saddr @paused_macs drop
 		ether daddr @paused_macs drop
+		jump rate_limit
+		jump accounting
 	}
 }`
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")

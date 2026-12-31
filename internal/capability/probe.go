@@ -47,7 +47,7 @@ func Probe(opts ProbeOptions) model.CapabilityMatrix {
 	m.BoardModel = readBoardModel()
 	m.CPUModel = readCPUModel()
 	m.MemoryTotalMB = readMemTotalMB()
-	m.CanManageNet = hasCapNetAdmin()
+	m.CanManageNet = HasCapNetAdmin()
 
 	if _, err := exec.LookPath("nft"); err == nil {
 		m.FirewallBackend = "nftables"
@@ -106,6 +106,9 @@ func buildCapabilities(m *model.CapabilityMatrix, opts ProbeOptions) {
 		caps[model.CapDevicePause] = model.CapabilityItem{
 			Key: model.CapDevicePause, Supported: true, Mode: "read_write", Backend: "nftables (inet linklab_guard)",
 		}
+		caps[model.CapDeviceRateLimit] = model.CapabilityItem{
+			Key: model.CapDeviceRateLimit, Supported: true, Mode: "read_write", Backend: "nftables (inet linklab_guard)",
+		}
 		caps[model.CapDeviceSchedule] = model.CapabilityItem{
 			Key: model.CapDeviceSchedule, Supported: true, Mode: "read_write", Backend: "nftables + scheduler",
 		}
@@ -117,15 +120,12 @@ func buildCapabilities(m *model.CapabilityMatrix, opts ProbeOptions) {
 		if !fwAvail {
 			reason = "nftables (nft) not found on host"
 		}
-		for _, k := range []string{model.CapDevicePause, model.CapDeviceSchedule, model.CapDeviceQuota} {
+		for _, k := range []string{model.CapDevicePause, model.CapDeviceRateLimit, model.CapDeviceSchedule, model.CapDeviceQuota} {
 			caps[k] = model.CapabilityItem{Key: k, Supported: false, Mode: "none", Backend: m.FirewallBackend, Reason: reason}
 		}
 	}
 
 	if m.QoSBackend != "none" && m.CanManageNet {
-		caps[model.CapDeviceRateLimit] = model.CapabilityItem{
-			Key: model.CapDeviceRateLimit, Supported: true, Mode: "read_write", Backend: m.QoSBackend,
-		}
 		caps[model.CapQoSSQM] = model.CapabilityItem{
 			Key: model.CapQoSSQM, Supported: true, Mode: "read_write", Backend: m.QoSBackend,
 		}
@@ -134,7 +134,6 @@ func buildCapabilities(m *model.CapabilityMatrix, opts ProbeOptions) {
 		if m.QoSBackend == "none" {
 			reason = "iproute2 tc utility not available"
 		}
-		caps[model.CapDeviceRateLimit] = model.CapabilityItem{Key: model.CapDeviceRateLimit, Supported: false, Mode: "none", Backend: m.QoSBackend, Reason: reason}
 		caps[model.CapQoSSQM] = model.CapabilityItem{Key: model.CapQoSSQM, Supported: false, Mode: "none", Backend: m.QoSBackend, Reason: reason}
 	}
 
@@ -348,7 +347,7 @@ func readMemTotalMB() int64 {
 	return 0
 }
 
-func hasCapNetAdmin() bool {
+func HasCapNetAdmin() bool {
 	if os.Geteuid() == 0 {
 		return true
 	}
