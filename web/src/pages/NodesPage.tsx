@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRightLeft, FileCode2, KeyRound, Pencil, Plus, Server, Trash2 } from "lucide-react";
+import { ArrowRightLeft, FileCode2, KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
 import { apiRequest } from "../api";
 import type { NodeHistoryPoint, NodeView } from "../types";
 import { MetricCell } from "../components/MetricCell";
@@ -12,7 +12,7 @@ interface Props {
   t: (k: string) => string;
 }
 
-const SERIES_COLORS = ["var(--ll-blue)", "var(--ll-green)", "var(--ll-amber)", "var(--ll-red)", "#8b5cf6"];
+const SERIES_COLORS = ["var(--ll-blue)", "var(--ll-green)", "var(--ll-amber)", "var(--ll-red)", "var(--ll-ink-2)"];
 
 type ImportFormat = "yamabiko" | "wireguard" | "mihomo" | "sing-box";
 
@@ -312,11 +312,11 @@ export function NodesPage({ isAdmin, t }: Props) {
 
       {selected && (
         <div className="ll-stack">
-          <div className="ll-grid-3">
-            <div className="ll-card">
+          <div className="ll-bench-3">
+            <div className="ll-bench-pane">
               <div className="ll-card-head">
                 <h3 className="ll-card-title">{t("nodes.gwStats")}</h3>
-                <span className="ll-pill">{selected.gateway_stats.source}</span>
+                <span className="ll-small ll-muted mono">{selected.gateway_stats.source}</span>
               </div>
               <div className="ll-kv-list">
                 <div className="ll-kv-row"><span className="ll-muted">RTT / Min RTT</span><span className="mono"><MetricCell metric={selected.gateway_stats.rtt_ms} format={(v) => `${v.toFixed(1)} ms`} /> / <MetricCell metric={selected.gateway_stats.min_rtt_ms} format={(v) => `${v.toFixed(1)} ms`} /></span></div>
@@ -327,10 +327,10 @@ export function NodesPage({ isAdmin, t }: Props) {
               </div>
             </div>
 
-            <div className="ll-card">
+            <div className="ll-bench-pane">
               <div className="ll-card-head">
-                <h3 className="ll-card-title"><Server size={14} />{t("nodes.vpsStats")}</h3>
-                <span className="ll-pill">{selected.server_stats.source}</span>
+                <h3 className="ll-card-title">{t("nodes.vpsStats")}</h3>
+                <span className="ll-small ll-muted mono">{selected.server_stats.source}</span>
               </div>
               <div className="ll-kv-list">
                 <div className="ll-kv-row"><span className="ll-muted">Service</span><span className={`ll-pill ${selected.server_stats.service_state === "active" ? "ok" : ""}`}>{selected.server_stats.service_name || "tsubasa-tun"} · {selected.server_stats.service_state || "unknown"}</span></div>
@@ -341,10 +341,10 @@ export function NodesPage({ isAdmin, t }: Props) {
               </div>
             </div>
 
-            <div className="ll-card">
+            <div className="ll-bench-pane">
               <div className="ll-card-head">
                 <h3 className="ll-card-title">{t("nodes.probeStats")}</h3>
-                <span className="ll-pill">{selected.probe_stats.source}</span>
+                <span className="ll-small ll-muted mono">{selected.probe_stats.source}</span>
               </div>
               <div className="ll-kv-list">
                 <div className="ll-kv-row"><span className="ll-muted">Reachable</span><span className={`ll-pill ${selected.probe_stats.reachable.value ? "ok" : ""}`}>{selected.probe_stats.reachable.value === null ? "—" : selected.probe_stats.reachable.value ? "Yes" : "No"}</span></div>
@@ -357,10 +357,10 @@ export function NodesPage({ isAdmin, t }: Props) {
           </div>
 
           <div className="ll-grid-2">
-            <div className="ll-card">
-              <div className="ll-card-head">
+            <div className="ll-card" style={{ padding: 0, overflow: "hidden" }}>
+              <div className="ll-card-head" style={{ padding: "12px 16px", marginBottom: 0, borderBottom: "1px solid var(--ll-hairline)" }}>
                 <h3 className="ll-card-title">{t("nodes.ledger")} — {selected.node.name}</h3>
-                <span className="ll-small ll-muted">Separated by measurement basis</span>
+                <span className="ll-small ll-muted">By basis</span>
               </div>
               {selected.ledger.length === 0 ? (
                 <div className="ll-empty">No traffic ledger counters recorded yet for this node.</div>
@@ -399,9 +399,10 @@ export function NodesPage({ isAdmin, t }: Props) {
                     <button
                       key={nv.node.id}
                       className={`ll-btn ${active ? "ll-btn-primary" : ""}`}
-                      style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                      style={{ height: 23, padding: "0 8px", fontSize: 11, fontFamily: "var(--ll-font-mono)" }}
                       onClick={() => toggleCompare(nv.node.id)}
                     >
+                      {active && <span style={{ width: 6, height: 6, borderRadius: "50%", background: SERIES_COLORS[compareIds.indexOf(nv.node.id) % SERIES_COLORS.length], display: "inline-block" }} />}
                       {nv.node.name}
                     </button>
                   );
@@ -413,7 +414,7 @@ export function NodesPage({ isAdmin, t }: Props) {
                 field="rtt_ms"
                 unit="ms"
                 color="var(--ll-blue)"
-                height={170}
+                height={175}
               />
             </div>
           </div>

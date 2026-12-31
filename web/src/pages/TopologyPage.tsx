@@ -137,13 +137,22 @@ export function TopologyPage({ isAdmin, t }: Props) {
           </div>
         </div>
         {tab === "topology" && (
-          <div className="ll-row">
-            <span className="ll-pill ok">{t("topo.legendSolid")}</span>
-            <span className="ll-pill">{t("topo.legendDashed")}</span>
-            <span className="ll-pill blue">{t("topo.legendTunnel")}</span>
+          <div className="ll-row" style={{ gap: 12 }}>
+            <span className="ll-small ll-muted" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 14, height: 1.5, background: "var(--ll-border-strong)", display: "inline-block" }} />
+              {t("topo.legendSolid")}
+            </span>
+            <span className="ll-small ll-muted" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 14, height: 0, borderTop: "1.5px dashed var(--ll-ink-off)", display: "inline-block" }} />
+              {t("topo.legendDashed")}
+            </span>
+            <span className="ll-small ll-muted" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 14, height: 2, background: "var(--ll-blue)", display: "inline-block" }} />
+              {t("topo.legendTunnel")}
+            </span>
             {isAdmin && (
               <button className="ll-btn ll-btn-primary" onClick={() => setLinkOpen(true)}>
-                <Plus size={13} /> {t("topo.addLink")}
+                <Plus size={12} /> {t("topo.addLink")}
               </button>
             )}
           </div>

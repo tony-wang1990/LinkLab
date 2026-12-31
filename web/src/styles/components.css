@@ -1,15 +1,16 @@
-/* LinkLab Reusable UI Primitives — Clean hairlines, zero nested clutter */
+/* LinkLab Precision Instrument Components — Architectural hairlines, obsidian CTAs, zero AI clutter */
 
 .ll-card {
   background: var(--ll-surface);
-  border: 1px solid var(--ll-hairline);
+  border: 1px solid var(--ll-border);
   border-radius: var(--ll-r-md);
   padding: 16px;
   min-width: 0;
+  box-shadow: var(--ll-shadow-card);
 }
 
 .ll-card-tight {
-  padding: 12px 14px;
+  padding: 11px 14px;
 }
 
 .ll-card-head {
@@ -22,12 +23,21 @@
 
 .ll-card-title {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 650;
+  letter-spacing: -0.01em;
   color: var(--ll-ink);
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+}
+
+.ll-section-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ll-ink-3);
 }
 
 .ll-muted {
@@ -39,7 +49,7 @@
 }
 
 .ll-small {
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .ll-kv-list {
@@ -53,28 +63,217 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 0;
+  padding: 7px 0;
   border-bottom: 1px solid var(--ll-hairline);
   font-size: 12px;
 }
 
 .ll-kv-row:last-child {
   border-bottom: none;
+  padding-bottom: 0;
+}
+
+.ll-kv-row:first-child {
+  padding-top: 2px;
+}
+
+/* Unified 4-Column Architectural Metric Rail */
+.ll-metric-rail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--ll-surface);
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-r-md);
+  box-shadow: var(--ll-shadow-card);
+  overflow: hidden;
+}
+
+.ll-metric-cell {
+  padding: 14px 16px;
+  min-width: 0;
+  border-right: 1px solid var(--ll-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ll-metric-cell:last-child {
+  border-right: none;
 }
 
 .ll-kpi-value {
-  font-size: 20px;
+  font-size: 21px;
   font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: var(--ll-ink);
   font-variant-numeric: tabular-nums;
 }
 
 .ll-kpi-label {
   font-size: 11px;
+  font-weight: 500;
   color: var(--ll-ink-3);
-  margin-bottom: 4px;
 }
+
+.ll-kpi-sub {
+  font-size: 11px;
+  color: var(--ll-ink-3);
+  font-family: var(--ll-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Unified 3-Column Inspection Bench (replaces 3 separate boxed cards) */
+.ll-bench-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--ll-surface);
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-r-md);
+  box-shadow: var(--ll-shadow-card);
+  overflow: hidden;
+}
+
+.ll-bench-pane {
+  padding: 16px;
+  min-width: 0;
+  border-right: 1px solid var(--ll-hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.ll-bench-pane:last-child {
+  border-right: none;
+}
+
+/* Anodized Hardware Chassis Faceplate */
+.ll-chassis {
+  background: var(--ll-chassis-bg);
+  border: 1px solid var(--ll-chassis-border);
+  border-radius: var(--ll-r-sm);
+  padding: 11px 12px 10px;
+  color: var(--ll-chassis-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.ll-chassis-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-family: var(--ll-font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ll-chassis-muted);
+  margin-bottom: 9px;
+}
+
+.ll-chassis-ports {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(66px, 1fr));
+  gap: 7px;
+}
+
+.ll-rj45 {
+  background: var(--ll-chassis-slot);
+  border: 1px solid var(--ll-chassis-border);
+  border-radius: 5px;
+  padding: 7px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ll-rj45-leds {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 2px;
+}
+
+.ll-led {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ll-led.fast {
+  background: var(--ll-port-25g);
+  box-shadow: 0 0 6px var(--ll-port-25g);
+}
+
+.ll-led.up {
+  background: var(--ll-port-1g);
+  box-shadow: 0 0 6px var(--ll-port-1g);
+}
+
+.ll-rj45-name {
+  font-family: var(--ll-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ll-chassis-ink);
+  letter-spacing: 0.02em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ll-rj45-speed {
+  font-family: var(--ll-font-mono);
+  font-size: 9.5px;
+  color: var(--ll-chassis-muted);
+  text-transform: uppercase;
+}
+
+/* 2px Hardware Utilization Meters */
+.ll-meter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ll-hairline);
+}
+
+.ll-meter-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ll-meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.ll-meter-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ll-surface-3);
+  overflow: hidden;
+}
+
+.ll-meter-fill {
+  height: 100%;
+  background: var(--ll-ink);
+  transition: width 280ms ease;
+}
+
+.ll-meter-fill.ok { background: var(--ll-green); }
+.ll-meter-fill.warn { background: var(--ll-amber); }
+.ll-meter-fill.bad { background: var(--ll-red); }
 
 /* Buttons */
 .ll-btn {
@@ -82,8 +281,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: var(--ll-r-sm);
   border: 1px solid var(--ll-border);
   background: var(--ll-surface);
@@ -91,7 +290,7 @@
   font-size: 12px;
   font-weight: 550;
   white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .ll-btn:hover:not(:disabled) {
@@ -100,29 +299,29 @@
 }
 
 .ll-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
 .ll-btn-primary {
-  background: var(--ll-blue);
-  border-color: var(--ll-blue);
-  color: #ffffff;
+  background: var(--ll-accent);
+  border-color: var(--ll-accent);
+  color: var(--ll-accent-fg);
 }
 
 .ll-btn-primary:hover:not(:disabled) {
-  background: var(--ll-blue-hover);
-  border-color: var(--ll-blue-hover);
+  background: var(--ll-accent-hover);
+  border-color: var(--ll-accent-hover);
 }
 
 .ll-btn-danger {
-  background: var(--ll-red-soft);
-  border-color: color-mix(in srgb, var(--ll-red) 30%, transparent);
+  background: var(--ll-surface);
+  border-color: color-mix(in srgb, var(--ll-red) 35%, transparent);
   color: var(--ll-red);
 }
 
 .ll-btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ll-red) 18%, transparent);
+  background: var(--ll-red-soft);
 }
 
 .ll-btn-ghost {
@@ -137,8 +336,8 @@
 }
 
 .ll-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border-radius: var(--ll-r-sm);
   border: 1px solid transparent;
@@ -147,6 +346,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .ll-icon-btn:hover {
@@ -154,16 +354,17 @@
   color: var(--ll-ink);
 }
 
-/* Badges / Status Pills */
+/* Detoxed Technical Hairline Tags (replaces pastel pill spam) */
 .ll-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--ll-r-pill);
-  font-size: 11px;
-  font-weight: 550;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: var(--ll-r-xs);
+  border: 1px solid var(--ll-hairline);
+  font-size: 10.5px;
+  font-weight: 500;
   background: var(--ll-surface-2);
   color: var(--ll-ink-2);
   white-space: nowrap;
@@ -171,27 +372,31 @@
 
 .ll-pill.ok {
   background: var(--ll-green-soft);
+  border-color: color-mix(in srgb, var(--ll-green) 22%, transparent);
   color: var(--ll-green);
 }
 
 .ll-pill.blue {
   background: var(--ll-blue-soft);
+  border-color: color-mix(in srgb, var(--ll-blue) 22%, transparent);
   color: var(--ll-blue);
 }
 
 .ll-pill.warn {
   background: var(--ll-amber-soft);
+  border-color: color-mix(in srgb, var(--ll-amber) 24%, transparent);
   color: var(--ll-amber);
 }
 
 .ll-pill.bad {
   background: var(--ll-red-soft);
+  border-color: color-mix(in srgb, var(--ll-red) 24%, transparent);
   color: var(--ll-red);
 }
 
 .ll-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--ll-ink-off);
   flex-shrink: 0;
@@ -210,19 +415,24 @@
   border: 1px solid var(--ll-hairline);
   border-radius: var(--ll-r-sm);
   padding: 2px;
-  gap: 2px;
+  gap: 1px;
 }
 
 .ll-seg-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   border: none;
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
   color: var(--ll-ink-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ll-seg-btn:hover {
+  color: var(--ll-ink);
 }
 
 .ll-seg-btn.active {
@@ -236,7 +446,7 @@
 .ll-input,
 .ll-select,
 .ll-textarea {
-  height: 32px;
+  height: 30px;
   padding: 0 10px;
   border-radius: var(--ll-r-sm);
   border: 1px solid var(--ll-border);
@@ -244,6 +454,7 @@
   color: var(--ll-ink);
   font-size: 12px;
   outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .ll-textarea {
@@ -256,8 +467,8 @@
 .ll-input:focus,
 .ll-select:focus,
 .ll-textarea:focus {
-  border-color: var(--ll-blue);
-  box-shadow: 0 0 0 2px var(--ll-blue-soft);
+  border-color: var(--ll-ink);
+  box-shadow: 0 0 0 2px var(--ll-hairline);
 }
 
 .ll-field {
@@ -286,18 +497,25 @@
 
 .ll-table th {
   text-align: left;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
   color: var(--ll-ink-3);
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--ll-border);
+  background: var(--ll-surface-2);
   white-space: nowrap;
 }
 
 .ll-table td {
-  padding: 10px 10px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--ll-hairline);
   vertical-align: middle;
+}
+
+.ll-table tbody tr {
+  transition: background-color 100ms ease;
 }
 
 .ll-table tbody tr:hover {
@@ -316,62 +534,19 @@
   display: none;
 }
 
-/* Port Strip */
-.ll-port-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
-  gap: 8px;
-}
-
-.ll-port-cell {
-  min-width: 0;
-  height: 54px;
-  padding: 8px 9px;
-  border-radius: var(--ll-r-sm);
-  border: 1px solid var(--ll-hairline);
-  background: var(--ll-surface-2);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-
-.ll-port-cell-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  min-width: 0;
-}
-
-.ll-port-name {
-  font-weight: 600;
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ll-port-cell.up {
-  border-color: color-mix(in srgb, var(--ll-green) 35%, transparent);
-}
-
-.ll-port-cell.fast {
-  border-color: color-mix(in srgb, var(--ll-blue) 40%, transparent);
-}
-
 /* Progress bar */
 .ll-bar-track {
   width: 100%;
-  height: 6px;
-  border-radius: var(--ll-r-pill);
+  height: 3px;
+  border-radius: 2px;
   background: var(--ll-surface-3);
   overflow: hidden;
 }
 
 .ll-bar-fill {
   height: 100%;
-  border-radius: var(--ll-r-pill);
-  background: var(--ll-blue);
+  border-radius: 2px;
+  background: var(--ll-ink);
   transition: width 240ms ease;
 }
 
@@ -384,6 +559,7 @@
   position: fixed;
   inset: 0;
   background: var(--ll-backdrop);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -401,13 +577,14 @@
 }
 
 .ll-modal-head {
-  padding: 16px 18px;
+  padding: 15px 18px;
   border-bottom: 1px solid var(--ll-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
+  letter-spacing: -0.015em;
 }
 
 .ll-modal-body {
@@ -415,69 +592,93 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ll-ink-2);
 }
 
 .ll-modal-foot {
   padding: 12px 18px;
   border-top: 1px solid var(--ll-hairline);
+  background: var(--ll-surface-2);
   display: flex;
   justify-content: flex-end;
   gap: 8px;
 }
 
-/* Alert Banner */
+/* Restrained Alert Strip — crisp left hairline indicator instead of loud pastel box */
 .ll-banner {
-  padding: 10px 14px;
+  padding: 9px 14px;
   border-radius: var(--ll-r-sm);
   border: 1px solid var(--ll-border);
-  background: var(--ll-surface-2);
+  border-left: 2.5px solid var(--ll-ink-3);
+  background: var(--ll-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   font-size: 12px;
+  color: var(--ll-ink-2);
 }
 
 .ll-banner.warn {
-  background: var(--ll-amber-soft);
-  border-color: color-mix(in srgb, var(--ll-amber) 30%, transparent);
-  color: var(--ll-amber);
+  border-left-color: var(--ll-amber);
+  color: var(--ll-ink);
 }
 
 .ll-banner.bad {
-  background: var(--ll-red-soft);
-  border-color: color-mix(in srgb, var(--ll-red) 30%, transparent);
+  border-left-color: var(--ll-red);
   color: var(--ll-red);
 }
 
 .ll-banner.ok {
-  background: var(--ll-green-soft);
-  border-color: color-mix(in srgb, var(--ll-green) 30%, transparent);
-  color: var(--ll-green);
+  border-left-color: var(--ll-green);
+  color: var(--ll-ink);
 }
 
-/* Login Screen */
+/* Verification inline text row (replaces green badge soup) */
+.ll-verify-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--ll-font-mono);
+  font-size: 11px;
+  color: var(--ll-ink-2);
+  flex-wrap: wrap;
+}
+
+.ll-verify-ok { color: var(--ll-green); font-weight: 600; }
+.ll-verify-bad { color: var(--ll-red); font-weight: 600; }
+
+/* Appliance-Style Login Screen */
 .ll-login-wrap {
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: var(--ll-bg);
+  background:
+    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--ll-surface) 80%, transparent) 0%, transparent 60%),
+    var(--ll-bg);
 }
 
 .ll-login-card {
-  width: min(400px, 100%);
+  width: min(392px, 100%);
   background: var(--ll-surface);
   border: 1px solid var(--ll-border);
   border-radius: var(--ll-r-lg);
-  padding: 28px;
+  padding: 28px 26px;
   box-shadow: var(--ll-shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
+}
+
+.ll-login-fills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ll-hairline);
 }
 
 /* Metric provenance tooltip wrapper */
@@ -492,14 +693,26 @@
   color: var(--ll-ink-off);
 }
 
-/* Topology Canvas */
+/* Drafting-Board Topology Canvas */
+@keyframes ll-flow {
+  from { stroke-dashoffset: 20; }
+  to { stroke-dashoffset: 0; }
+}
+
+.ll-edge-flow {
+  animation: ll-flow 1.4s linear infinite;
+}
+
 .ll-topo-wrap {
   position: relative;
-  height: 560px;
+  height: 580px;
   border-radius: var(--ll-r-md);
-  border: 1px solid var(--ll-hairline);
-  background: var(--ll-surface);
+  border: 1px solid var(--ll-border);
+  background-color: var(--ll-surface);
+  background-image: radial-gradient(circle, var(--ll-border) 1px, transparent 1px);
+  background-size: 22px 22px;
   overflow: hidden;
+  box-shadow: var(--ll-shadow-card);
 }
 
 .ll-topo-toolbar {
@@ -507,7 +720,7 @@
   left: 12px;
   bottom: 12px;
   display: flex;
-  gap: 4px;
+  gap: 2px;
   background: var(--ll-surface);
   border: 1px solid var(--ll-border);
   border-radius: var(--ll-r-sm);
@@ -535,4 +748,39 @@
   text-align: center;
   color: var(--ll-ink-3);
   font-size: 12px;
+}
+
+@media (max-width: 1120px) {
+  .ll-metric-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ll-metric-cell:nth-child(2) {
+    border-right: none;
+  }
+  .ll-metric-cell:nth-child(1),
+  .ll-metric-cell:nth-child(2) {
+    border-bottom: 1px solid var(--ll-hairline);
+  }
+  .ll-bench-3 {
+    grid-template-columns: 1fr;
+  }
+  .ll-bench-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--ll-hairline);
+  }
+  .ll-bench-pane:last-child {
+    border-bottom: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .ll-metric-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ll-metric-cell {
+    padding: 11px 12px;
+  }
+  .ll-kpi-value {
+    font-size: 18px;
+  }
 }

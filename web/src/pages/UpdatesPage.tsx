@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw, RotateCcw, ShieldCheck, Upload } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw, RotateCcw, Upload } from "lucide-react";
 import { apiRequest } from "../api";
 import type { ComponentUpdateInfo, NodeView, UpdateJob } from "../types";
 import { ConfirmModal } from "../components/ConfirmModal";
@@ -97,58 +97,60 @@ export function UpdatesPage({ isAdmin, demoMode, t }: Props) {
   return (
     <div className="ll-page">
       <div className="ll-page-head">
-        <div className="ll-row">
-          <h1 className="ll-page-title">{t("upd.title")}</h1>
-          <span className="ll-pill ok"><ShieldCheck size={11} />Ed25519 + SHA256 + ELF</span>
+        <h1 className="ll-page-title">{t("upd.title")}</h1>
+        <div className="ll-row" style={{ gap: 10 }}>
+          <span className="ll-small ll-muted mono">Ed25519 · SHA-256 · ELF</span>
+          {isAdmin && (
+            <button className="ll-btn" disabled={busy} onClick={() => void checkNow()}>
+              <RefreshCw size={12} /> {t("upd.checkNow")}
+            </button>
+          )}
         </div>
-        {isAdmin && (
-          <button className="ll-btn" disabled={busy} onClick={() => void checkNow()}>
-            <RefreshCw size={13} /> {t("upd.checkNow")}
-          </button>
-        )}
       </div>
 
       <div className="ll-banner">
         <span>{t("upd.notifyPolicy")}</span>
-        <span className="ll-pill mono">auto_install: false</span>
+        <span className="ll-small ll-muted mono">auto_install: false</span>
       </div>
 
       {msg && <div className={`ll-banner ${msg.kind}`}>{msg.text}</div>}
 
-      <div className="ll-grid-3">
+      <div className="ll-bench-3">
         {components.map((c) => (
-          <div key={c.component} className="ll-card">
+          <div key={c.component} className="ll-bench-pane">
             <div className="ll-card-head">
               <div>
-                <h2 className="ll-card-title" style={{ textTransform: "capitalize" }}>{c.component}</h2>
+                <h2 className="ll-card-title" style={c.component === "linklab" ? undefined : { textTransform: "capitalize" }}>
+                  {c.component === "linklab" ? "LinkLab" : c.component}
+                </h2>
                 <div className="ll-small ll-muted mono">{c.repo}</div>
               </div>
               {c.update_available ? (
-                <span className="ll-pill warn">Update available</span>
+                <span className="ll-pill warn">Update</span>
               ) : c.error ? (
                 <span className="ll-pill">{c.error.slice(0, 22)}</span>
               ) : (
-                <span className="ll-pill ok">Up to date</span>
+                <span className="ll-pill ok">Current</span>
               )}
             </div>
 
             <div className="ll-kv-list">
-              <div className="ll-kv-row"><span className="ll-muted">Current</span><span className="mono">{c.current_version || "—"}</span></div>
+              <div className="ll-kv-row"><span className="ll-muted">Installed</span><span className="mono">{c.current_version || "—"}</span></div>
               <div className="ll-kv-row"><span className="ll-muted">Latest Official</span><span className="mono" style={{ fontWeight: 650 }}>{c.latest_version || "—"}</span></div>
               <div className="ll-kv-row"><span className="ll-muted">Arch / Asset</span><span className="mono ll-small">{c.arch}{c.asset_name ? " · tar.gz" : ""}</span></div>
               <div className="ll-kv-row">
                 <span className="ll-muted">Verification</span>
-                <div className="ll-row" style={{ gap: 4 }}>
-                  <span className={`ll-pill ${c.signature_present ? "ok" : ""}`}>Sig</span>
-                  <span className={`ll-pill ${c.checksum_present ? "ok" : ""}`}>SHA256</span>
-                  <span className={`ll-pill ${c.protocol_gen_ok ? "ok" : "bad"}`}>Gen</span>
-                </div>
+                <span className="ll-verify-line">
+                  <span className={c.signature_present ? "ll-verify-ok" : "ll-muted"}>{c.signature_present ? "✓" : "—"} Sig</span>
+                  <span className={c.checksum_present ? "ll-verify-ok" : "ll-muted"}>{c.checksum_present ? "✓" : "—"} SHA</span>
+                  <span className={c.protocol_gen_ok ? "ll-verify-ok" : "ll-verify-bad"}>{c.protocol_gen_ok ? "✓" : "✕"} Gen</span>
+                </span>
               </div>
             </div>
 
-            {c.protocol_gen_note && <div className="ll-small ll-muted" style={{ marginTop: 8 }}>{c.protocol_gen_note}</div>}
+            {c.protocol_gen_note && <div className="ll-small ll-muted" style={{ marginTop: 10 }}>{c.protocol_gen_note}</div>}
             {c.release_notes && (
-              <div className="ll-small" style={{ marginTop: 6, color: "var(--ll-ink-2)" }}>
+              <div className="ll-small" style={{ marginTop: 6, color: "var(--ll-ink-2)", lineHeight: 1.5 }}>
                 {expandedNotes[c.component] || c.release_notes.length <= 140
                   ? c.release_notes
                   : `${c.release_notes.slice(0, 140)}…`}
@@ -171,14 +173,16 @@ export function UpdatesPage({ isAdmin, demoMode, t }: Props) {
             )}
 
             {isAdmin && c.component === "yamabiko" && c.update_available && (
-              <button
-                className="ll-btn ll-btn-primary"
-                style={{ width: "100%", marginTop: 12 }}
-                disabled={busy}
-                onClick={() => setPending({ scope: "gateway", component: "yamabiko", version: c.latest_version })}
-              >
-                <Upload size={13} /> {t("upd.updateGw")} ({c.latest_version})
-              </button>
+              <div style={{ marginTop: "auto", paddingTop: 14 }}>
+                <button
+                  className="ll-btn ll-btn-primary"
+                  style={{ width: "100%" }}
+                  disabled={busy}
+                  onClick={() => setPending({ scope: "gateway", component: "yamabiko", version: c.latest_version })}
+                >
+                  <Upload size={12} /> {t("upd.updateGw")} ({c.latest_version})
+                </button>
+              </div>
             )}
           </div>
         ))}

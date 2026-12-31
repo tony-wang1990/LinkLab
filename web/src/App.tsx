@@ -147,9 +147,11 @@ export function App() {
     { key: "history", label: t("nav.history"), icon: History, badge: overview?.unread_alerts || undefined, red: true },
     { key: "settings", label: t("nav.settings"), icon: Settings },
   ];
+  const allNav = [...monitorNav, ...operateNav];
+  const currentNavLabel = allNav.find((n) => n.key === page)?.label || t("nav.overview");
 
   const paletteItems: PaletteItem[] = [
-    ...[...monitorNav, ...operateNav].map((n) => ({
+    ...allNav.map((n) => ({
       id: "pg-" + n.key,
       label: n.label,
       hint: "Page",
@@ -170,49 +172,24 @@ export function App() {
 
   return (
     <div className="ll-shell">
-      <header className="ll-topbar">
-        <div className="ll-topbar-left">
-          <div className="ll-brand" style={{ cursor: "pointer" }} onClick={() => setPage("overview")}>
-            <div className="ll-brand-mark"><Network size={14} /></div>
-            <span>LinkLab</span>
+      {/* Recessed Full-Height Left Navigation Rail */}
+      <nav className="ll-sidebar" aria-label="Main navigation">
+        <div className="ll-sidebar-head">
+          <div className="ll-brand" onClick={() => setPage("overview")}>
+            <div className="ll-brand-mark"><Network size={13} strokeWidth={2.2} /></div>
+            <span className="ll-brand-text">LinkLab</span>
+            <span className="ll-brand-ver mono">v{me.version}</span>
           </div>
-          {me.demo_mode && <span className="ll-demo-pill ll-hide-mobile">{t("demo.badge")}</span>}
         </div>
 
-        <div className="ll-topbar-right">
-          {overview && (
-            <button className="ll-health-chip mono" onClick={() => setPage("overview")}>
-              <span className={`ll-dot ${overview.gateway.health.grade === "healthy" ? "ok" : "warn"}`} />
-              CPU {overview.gateway.cpu_percent.value !== null ? `${overview.gateway.cpu_percent.value.toFixed(0)}%` : "—"}
-              {overview.active_exit_name ? ` · ${overview.active_exit_name}` : ""}
-            </button>
-          )}
-          <button className="ll-icon-btn" title="Quick search (Ctrl+K)" onClick={() => setPaletteOpen(true)}><Search size={15} /></button>
-          <button className="ll-icon-btn" title={live ? "Pause live updates" : "Resume live updates"} onClick={() => setLive((v) => !v)}>
-            {live ? <Pause size={15} /> : <Play size={15} />}
-          </button>
-          <button className="ll-icon-btn" title="Switch Language (EN/中文)" onClick={() => setLang((l) => (l === "en" ? "zh" : "en"))}>
-            <Languages size={15} />
-          </button>
-          <button className="ll-icon-btn" title="Toggle Theme" onClick={() => setTheme((th) => (th === "light" ? "dark" : "light"))}>
-            {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-          </button>
-          <span className={`ll-pill ll-hide-mobile ${isAdmin ? "blue" : ""}`}>
-            {me.user.username} · {isAdmin ? t("role.admin") : t("role.viewer")}
-          </span>
-          <button className="ll-icon-btn" title={t("auth.logout")} onClick={() => void logout()}><LogOut size={15} /></button>
-        </div>
-      </header>
-
-      <div className="ll-body">
-        <nav className="ll-sidebar" aria-label="Main navigation">
+        <div className="ll-nav-sections">
           <div className="ll-nav-group">
             <div className="ll-nav-label">{t("nav.monitor")}</div>
             {monitorNav.map((it) => {
               const Icon = it.icon;
               return (
                 <button key={it.key} className={`ll-nav-item ${page === it.key ? "active" : ""}`} onClick={() => setPage(it.key)}>
-                  <Icon size={16} />
+                  <Icon size={15} strokeWidth={1.75} />
                   <span className="ll-nav-text">{it.label}</span>
                 </button>
               );
@@ -224,7 +201,7 @@ export function App() {
               const Icon = it.icon;
               return (
                 <button key={it.key} className={`ll-nav-item ${page === it.key ? "active" : ""}`} onClick={() => setPage(it.key)}>
-                  <Icon size={16} />
+                  <Icon size={15} strokeWidth={1.75} />
                   <span className="ll-nav-text">{it.label}</span>
                   {it.badge !== undefined && it.badge > 0 && (
                     <span className={`ll-nav-badge ${it.red ? "red" : ""}`}>{it.badge}</span>
@@ -233,12 +210,68 @@ export function App() {
               );
             })}
           </div>
-        </nav>
+        </div>
+
+        <div className="ll-sidebar-foot">
+          {overview && (
+            <div className="ll-sys-strip" onClick={() => setPage("overview")} title={overview.gateway.board_model}>
+              <span className={`ll-dot ${overview.gateway.health.grade === "healthy" ? "ok" : "warn"}`} />
+              <div className="ll-sys-meta">
+                <span className="ll-sys-host mono">{overview.gateway.hostname || "gateway"}</span>
+                <span className="ll-sys-sub mono">
+                  CPU {overview.gateway.cpu_percent.value !== null ? `${overview.gateway.cpu_percent.value.toFixed(0)}%` : "—"}
+                  {overview.active_exit_name ? ` · ${overview.active_exit_name}` : ""}
+                </span>
+              </div>
+            </div>
+          )}
+          {me.demo_mode && <div className="ll-demo-tag">{t("demo.badge")}</div>}
+        </div>
+      </nav>
+
+      {/* Right Workspace Column */}
+      <div className="ll-workspace">
+        <header className="ll-topbar">
+          <div className="ll-topbar-left">
+            <div className="ll-mobile-brand" onClick={() => setPage("overview")}>
+              <div className="ll-brand-mark"><Network size={13} strokeWidth={2.2} /></div>
+              <span>LinkLab</span>
+            </div>
+            <div className="ll-breadcrumb">
+              <span className="ll-breadcrumb-root">LinkLab</span>
+              <span className="ll-breadcrumb-sep">/</span>
+              <span className="ll-breadcrumb-cur">{currentNavLabel}</span>
+            </div>
+          </div>
+
+          <div className="ll-topbar-right">
+            <button className="ll-cmd-trigger" title="Quick search (Ctrl+K)" onClick={() => setPaletteOpen(true)}>
+              <Search size={13} />
+              <span>{lang === "zh" ? "快速跳转…" : "Search…"}</span>
+              <kbd className="ll-cmd-kbd">⌘K</kbd>
+            </button>
+            <button className="ll-live-chip mono" title={live ? "Pause live updates" : "Resume live updates"} onClick={() => setLive((v) => !v)}>
+              <span className={`ll-dot ${live ? "ok" : ""}`} />
+              <span>{live ? "Live" : "Paused"}</span>
+              {live ? <Pause size={11} /> : <Play size={11} />}
+            </button>
+            <button className="ll-icon-btn" title="Switch Language (EN/中文)" onClick={() => setLang((l) => (l === "en" ? "zh" : "en"))}>
+              <Languages size={15} strokeWidth={1.75} />
+            </button>
+            <button className="ll-icon-btn" title="Toggle Theme" onClick={() => setTheme((th) => (th === "light" ? "dark" : "light"))}>
+              {theme === "light" ? <Moon size={15} strokeWidth={1.75} /> : <Sun size={15} strokeWidth={1.75} />}
+            </button>
+            <span className="ll-user-tag ll-hide-mobile">
+              {me.user.username} · {isAdmin ? t("role.admin") : t("role.viewer")}
+            </span>
+            <button className="ll-icon-btn" title={t("auth.logout")} onClick={() => void logout()}><LogOut size={15} strokeWidth={1.75} /></button>
+          </div>
+        </header>
 
         <main className="ll-main">
           {me.demo_mode && (
-            <div className="ll-show-mobile" style={{ marginBottom: 8, width: "100%", justifyContent: "center" }}>
-              <span className="ll-demo-pill">{t("demo.badge")}</span>
+            <div className="ll-show-mobile" style={{ marginBottom: 10, width: "100%", justifyContent: "center" }}>
+              <span className="ll-demo-tag">{t("demo.badge")}</span>
             </div>
           )}
           {page === "overview" && <OverviewPage data={overview} onNavigate={navigate} t={t} />}
@@ -265,11 +298,11 @@ export function App() {
 
       {/* Mobile Floating Bottom Dock */}
       <nav className="ll-mobile-dock" aria-label="Mobile navigation">
-        <button className={`ll-dock-btn ${page === "overview" ? "active" : ""}`} onClick={() => setPage("overview")}><Home size={18} /><span>{t("nav.overview").slice(0, 8)}</span></button>
-        <button className={`ll-dock-btn ${page === "nodes" ? "active" : ""}`} onClick={() => setPage("nodes")}><Server size={18} /><span>Nodes</span></button>
-        <button className={`ll-dock-btn ${page === "devices" ? "active" : ""}`} onClick={() => setPage("devices")}><Monitor size={18} /><span>Clients</span></button>
-        <button className={`ll-dock-btn ${page === "topology" ? "active" : ""}`} onClick={() => setPage("topology")}><Network size={18} /><span>Map</span></button>
-        <button className={`ll-dock-btn ${moreDrawer ? "active" : ""}`} onClick={() => setMoreDrawer(true)}><Menu size={18} /><span>More</span></button>
+        <button className={`ll-dock-btn ${page === "overview" ? "active" : ""}`} onClick={() => setPage("overview")}><Home size={18} strokeWidth={1.7} /><span>{t("nav.overview").slice(0, 8)}</span></button>
+        <button className={`ll-dock-btn ${page === "nodes" ? "active" : ""}`} onClick={() => setPage("nodes")}><Server size={18} strokeWidth={1.7} /><span>Nodes</span></button>
+        <button className={`ll-dock-btn ${page === "devices" ? "active" : ""}`} onClick={() => setPage("devices")}><Monitor size={18} strokeWidth={1.7} /><span>Clients</span></button>
+        <button className={`ll-dock-btn ${page === "topology" ? "active" : ""}`} onClick={() => setPage("topology")}><Network size={18} strokeWidth={1.7} /><span>Map</span></button>
+        <button className={`ll-dock-btn ${moreDrawer ? "active" : ""}`} onClick={() => setMoreDrawer(true)}><Menu size={18} strokeWidth={1.7} /><span>More</span></button>
       </nav>
 
       {moreDrawer && (
@@ -284,7 +317,7 @@ export function App() {
                 const Icon = it.icon;
                 return (
                   <button key={it.key} className={`ll-nav-item ${page === it.key ? "active" : ""}`} onClick={() => navigate(it.key)}>
-                    <Icon size={16} />
+                    <Icon size={15} strokeWidth={1.75} />
                     <span>{it.label}</span>
                   </button>
                 );

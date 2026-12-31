@@ -43,35 +43,27 @@ export function LoginPage({ needsSetup, demoMode, version, onSuccess, t }: Props
       <form className="ll-login-card" onSubmit={submit}>
         <div className="ll-row-between">
           <div className="ll-row" style={{ gap: 10 }}>
-            <div className="ll-brand-mark" style={{ width: 32, height: 32 }}>
-              <Network size={18} />
+            <div className="ll-brand-mark" style={{ width: 30, height: 30, borderRadius: 6 }}>
+              <Network size={16} strokeWidth={2.1} />
             </div>
             <div>
-              <div style={{ fontSize: 17, fontWeight: 700, letterSpacing: "-0.02em" }}>LinkLab</div>
-              <div className="ll-small ll-muted mono">v{version} · Local-First Console</div>
+              <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: "-0.025em", lineHeight: 1.2 }}>LinkLab</div>
+              <div className="ll-small ll-muted mono">v{version} · Local Console</div>
             </div>
           </div>
-          {demoMode && <span className="ll-demo-pill">{t("demo.badge")}</span>}
+          {demoMode && <span className="ll-pill warn">Demo</span>}
         </div>
 
-        <div>
-          <h1 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 650 }}>
+        <div style={{ borderTop: "1px solid var(--ll-hairline)", paddingTop: 14 }}>
+          <h1 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 650, letterSpacing: "-0.015em" }}>
             {needsSetup ? t("auth.setup") : t("auth.signin")}
           </h1>
           <div className="ll-small ll-muted">
             {needsSetup
-              ? "Create the first local administrator account (min 8-character password)."
-              : "Sessions are stored server-side as SHA-256 hashes in HttpOnly cookies."}
+              ? "Create the first local administrator account (min 8 characters)."
+              : "Server-side hashed sessions via HttpOnly cookie."}
           </div>
         </div>
-
-        {demoMode && (
-          <div className="ll-banner warn" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-            <div style={{ fontWeight: 600 }}>Demo Mode Credentials (Simulated Data)</div>
-            <div className="mono ll-small">Admin: admin / linklab-demo</div>
-            <div className="mono ll-small">Read-Only: viewer / linklab-viewer</div>
-          </div>
-        )}
 
         {err && <div className="ll-banner bad">{err}</div>}
 
@@ -80,6 +72,7 @@ export function LoginPage({ needsSetup, demoMode, version, onSuccess, t }: Props
           <input
             id="ll-user"
             className="ll-input"
+            style={{ height: 34 }}
             autoComplete="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
@@ -92,6 +85,7 @@ export function LoginPage({ needsSetup, demoMode, version, onSuccess, t }: Props
           <input
             id="ll-pass"
             className="ll-input"
+            style={{ height: 34 }}
             type="password"
             autoComplete={needsSetup ? "new-password" : "current-password"}
             value={password}
@@ -100,15 +94,46 @@ export function LoginPage({ needsSetup, demoMode, version, onSuccess, t }: Props
           />
         </div>
 
-        <label className="ll-row" style={{ fontSize: 12, color: "var(--ll-ink-2)", cursor: "pointer" }}>
+        <label className="ll-row" style={{ fontSize: 11.5, color: "var(--ll-ink-2)", cursor: "pointer" }}>
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           {t("auth.remember")}
         </label>
 
-        <button className="ll-btn ll-btn-primary" style={{ height: 38 }} disabled={busy} type="submit">
-          {needsSetup ? <ShieldCheck size={15} /> : <Lock size={15} />}
+        <button className="ll-btn ll-btn-primary" style={{ height: 36 }} disabled={busy} type="submit">
+          {needsSetup ? <ShieldCheck size={14} /> : <Lock size={14} />}
           {busy ? "Verifying…" : needsSetup ? t("auth.submit.setup") : t("auth.submit.login")}
         </button>
+
+        {demoMode && (
+          <div className="ll-login-fills">
+            <button
+              type="button"
+              className="ll-btn"
+              style={{ height: "auto", padding: "7px 9px", flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+              onClick={() => {
+                setUsername("admin");
+                setPassword("linklab-demo");
+                setErr("");
+              }}
+            >
+              <span style={{ fontWeight: 600, fontSize: 11.5 }}>Fill Admin</span>
+              <span className="mono ll-muted" style={{ fontSize: 10 }}>admin / linklab-demo</span>
+            </button>
+            <button
+              type="button"
+              className="ll-btn"
+              style={{ height: "auto", padding: "7px 9px", flexDirection: "column", alignItems: "flex-start", gap: 2 }}
+              onClick={() => {
+                setUsername("viewer");
+                setPassword("linklab-viewer");
+                setErr("");
+              }}
+            >
+              <span style={{ fontWeight: 600, fontSize: 11.5 }}>Fill Viewer</span>
+              <span className="mono ll-muted" style={{ fontSize: 10 }}>viewer / linklab-viewer</span>
+            </button>
+          </div>
+        )}
       </form>
     </div>
   );

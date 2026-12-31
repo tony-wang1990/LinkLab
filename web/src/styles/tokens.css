@@ -1,109 +1,137 @@
 /* ==========================================================================
-   LinkLab Design System — Porcelain Light & Obsidian Graphite
-   Zero external font fetches · Strict tabular numerals · Zero decorative clutter
+   LinkLab Design System — Precision Rack Instrument
+   Alabaster Stone (Light) & Carbon Instrument (Dark)
+   Zero external font fetches · Strict tabular numerals · Monochrome obsidian CTA
    ========================================================================== */
 
 :root,
 [data-theme="light"] {
   color-scheme: light;
 
-  --ll-bg: #f6f7f9;
+  --ll-bg: #f3f3f0;
+  --ll-sidebar-bg: #eaeae6;
   --ll-surface: #ffffff;
-  --ll-surface-2: #f1f3f6;
-  --ll-surface-3: #e8ecf1;
-  --ll-hover: #f2f4f8;
-  --ll-selected: #edf4ff;
+  --ll-surface-2: #f7f7f5;
+  --ll-surface-3: #ecece8;
+  --ll-hover: #f1f1ed;
+  --ll-selected: #ecece6;
 
-  --ll-hairline: rgba(15, 23, 42, 0.08);
-  --ll-border: #e1e5ec;
-  --ll-border-strong: #cdd4df;
+  --ll-hairline: rgba(20, 20, 18, 0.08);
+  --ll-border: rgba(20, 20, 18, 0.13);
+  --ll-border-strong: rgba(20, 20, 18, 0.24);
 
-  --ll-ink: #12151a;
-  --ll-ink-2: #4a5260;
-  --ll-ink-3: #687180;
-  --ll-ink-off: #8c95a3;
+  --ll-ink: #141413;
+  --ll-ink-2: #4a4a46;
+  --ll-ink-3: #7a7a74;
+  --ll-ink-off: #a8a8a0;
 
-  --ll-blue: #0066ff;
-  --ll-blue-hover: #0054d1;
-  --ll-blue-soft: rgba(0, 102, 255, 0.1);
+  /* Monochrome Obsidian Primary CTA */
+  --ll-accent: #171716;
+  --ll-accent-hover: #2c2c2a;
+  --ll-accent-fg: #fafaf8;
 
-  --ll-green: #159a4b;
-  --ll-green-soft: rgba(21, 154, 75, 0.11);
+  /* Restrained Instrument Accents */
+  --ll-blue: #1f56d8;
+  --ll-blue-hover: #1846b5;
+  --ll-blue-soft: rgba(31, 86, 216, 0.09);
 
-  --ll-amber: #c97206;
-  --ll-amber-soft: rgba(201, 114, 6, 0.11);
+  --ll-green: #0e8565;
+  --ll-green-soft: rgba(14, 133, 101, 0.09);
 
-  --ll-red: #d92626;
-  --ll-red-soft: rgba(217, 38, 38, 0.1);
+  --ll-amber: #a86208;
+  --ll-amber-soft: rgba(168, 98, 8, 0.09);
+
+  --ll-red: #c2303a;
+  --ll-red-soft: rgba(194, 48, 58, 0.09);
 
   /* Network Rate Semantics */
-  --ll-up: #0066ff;
-  --ll-down: #159a4b;
-  --ll-port-25g: #0066ff;
-  --ll-port-1g: #159a4b;
+  --ll-up: #3162d4;
+  --ll-down: #0e8565;
+  --ll-port-25g: #4d8bff;
+  --ll-port-1g: #2fd4a3;
+
+  /* Anodized Hardware Faceplate */
+  --ll-chassis-bg: #191a1d;
+  --ll-chassis-slot: #23252a;
+  --ll-chassis-border: rgba(255, 255, 255, 0.09);
+  --ll-chassis-ink: #ecece8;
+  --ll-chassis-muted: #8b8e96;
 
   /* Elevation */
-  --ll-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --ll-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
-  --ll-shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.18), 0 2px 10px rgba(15, 23, 42, 0.06);
-  --ll-backdrop: rgba(15, 23, 42, 0.34);
+  --ll-shadow-xs: 0 1px 2px rgba(20, 20, 18, 0.05);
+  --ll-shadow-sm: 0 4px 16px rgba(20, 20, 18, 0.07);
+  --ll-shadow-card: 0 1px 2px rgba(20, 20, 18, 0.03);
+  --ll-shadow-modal: 0 24px 64px rgba(15, 15, 14, 0.18), 0 2px 10px rgba(15, 15, 14, 0.06);
+  --ll-backdrop: rgba(20, 20, 18, 0.36);
 
-  /* Geometry */
-  --ll-r-xs: 6px;
-  --ll-r-sm: 8px;
-  --ll-r-md: 12px;
-  --ll-r-lg: 16px;
+  /* Geometry — crisp architectural radii */
+  --ll-r-xs: 4px;
+  --ll-r-sm: 6px;
+  --ll-r-md: 10px;
+  --ll-r-lg: 12px;
   --ll-r-pill: 9999px;
 
   /* Typography */
-  --ll-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --ll-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --ll-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 
   --ll-topbar-h: 48px;
-  --ll-sidebar-w: 216px;
+  --ll-sidebar-w: 224px;
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --ll-bg: #0c0e12;
-  --ll-surface: #15181e;
-  --ll-surface-2: #1c2028;
-  --ll-surface-3: #252a34;
-  --ll-hover: #1e232c;
-  --ll-selected: rgba(59, 139, 255, 0.15);
+  --ll-bg: #0b0c0e;
+  --ll-sidebar-bg: #08090b;
+  --ll-surface: #121418;
+  --ll-surface-2: #181b20;
+  --ll-surface-3: #21252c;
+  --ll-hover: #1a1d23;
+  --ll-selected: #1e2229;
 
-  --ll-hairline: rgba(255, 255, 255, 0.08);
-  --ll-border: #262b35;
-  --ll-border-strong: #353c49;
+  --ll-hairline: rgba(255, 255, 255, 0.075);
+  --ll-border: rgba(255, 255, 255, 0.12);
+  --ll-border-strong: rgba(255, 255, 255, 0.22);
 
-  --ll-ink: #f1f3f6;
-  --ll-ink-2: #a0a7b4;
-  --ll-ink-3: #767f8e;
-  --ll-ink-off: #545c69;
+  --ll-ink: #f2f2ef;
+  --ll-ink-2: #9e9fa6;
+  --ll-ink-3: #6d6f78;
+  --ll-ink-off: #4a4c54;
 
-  --ll-blue: #3b8bff;
-  --ll-blue-hover: #579cff;
-  --ll-blue-soft: rgba(59, 139, 255, 0.16);
+  --ll-accent: #f2f2ef;
+  --ll-accent-hover: #deded9;
+  --ll-accent-fg: #0b0c0e;
 
-  --ll-green: #22c55e;
-  --ll-green-soft: rgba(34, 197, 94, 0.14);
+  --ll-blue: #5a92ff;
+  --ll-blue-hover: #7aa8ff;
+  --ll-blue-soft: rgba(90, 146, 255, 0.13);
 
-  --ll-amber: #f59e0b;
-  --ll-amber-soft: rgba(245, 158, 11, 0.15);
+  --ll-green: #2ec99c;
+  --ll-green-soft: rgba(46, 201, 156, 0.12);
 
-  --ll-red: #f43f5e;
-  --ll-red-soft: rgba(244, 63, 94, 0.15);
+  --ll-amber: #e5a23c;
+  --ll-amber-soft: rgba(229, 162, 60, 0.13);
 
-  --ll-up: #3b8bff;
-  --ll-down: #22c55e;
-  --ll-port-25g: #3b8bff;
-  --ll-port-1g: #22c55e;
+  --ll-red: #e55863;
+  --ll-red-soft: rgba(229, 88, 99, 0.13);
 
-  --ll-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --ll-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.35);
-  --ll-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.3);
-  --ll-backdrop: rgba(0, 0, 0, 0.6);
+  --ll-up: #6b9eff;
+  --ll-down: #2ec99c;
+  --ll-port-25g: #5a92ff;
+  --ll-port-1g: #2ec99c;
+
+  --ll-chassis-bg: #08090b;
+  --ll-chassis-slot: #13161b;
+  --ll-chassis-border: rgba(255, 255, 255, 0.085);
+  --ll-chassis-ink: #f2f2ef;
+  --ll-chassis-muted: #767982;
+
+  --ll-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ll-shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.42);
+  --ll-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --ll-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.6), 0 2px 10px rgba(0, 0, 0, 0.35);
+  --ll-backdrop: rgba(0, 0, 0, 0.62);
 }
 
 *,
@@ -123,7 +151,9 @@ body,
   line-height: 1.45;
   color: var(--ll-ink);
   background: var(--ll-bg);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 a {

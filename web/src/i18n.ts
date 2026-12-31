@@ -69,6 +69,7 @@ const dict: Record<string, { en: string; zh: string }> = {
   "ov.connections": { en: "Connections", zh: "活跃连接" },
   "ov.memory": { en: "Memory", zh: "内存" },
   "ov.disk": { en: "Disk (/)", zh: "磁盘 (/)" },
+  "ov.temp": { en: "Temp", zh: "温度" },
   "ov.health": { en: "Network Health", zh: "网络健康" },
   "ov.gateway": { en: "Gateway System", zh: "网关系统" },
   "ov.activeExit": { en: "Active Exit", zh: "当前出口" },
